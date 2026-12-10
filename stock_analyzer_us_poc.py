@@ -6487,6 +6487,22 @@ def factor_holding_check(df, ids):
 PRANGE_ZQ = ((0.05, -1.664), (0.10, -1.234), (0.25, -0.611), (0.50, 0.012), (0.75, 0.613), (0.90, 1.168), (0.95, 1.533))
 PRANGE_DEC_EX = (-0.16, -0.15, -0.12, -0.24, -0.01, 0.04, -0.08, 0.03, 0.28, 0.40)   # 因子十分組 20日均報酬－全體（pp）
 PRANGE_DAYS = 20
+# 2026-12-10 依年化波動分組校準（歷史波動用；選擇權 IV 仍用上面的 PRANGE_ZQ）。
+#   舊的單一校準：低波動股（<25%）實際落在 10%～90% 只有 74%、高波動股（≥75%）89% → 低波動估太窄、高波動估太寬
+#   新版（2026-12-10，美股新版 9 段 131 萬筆）：以 2024/12～2026/10 校準、2021/12～2024/12 樣本外驗證，五組都落在 79～82%；
+#   高波動股上緣變窄（漲的空間沒有對數常態假設那麼大）→「正幅度＞負幅度」不代表看漲，只代表波動大（回測：幅度差最大的一組 20 日勝率 50.1%、中位數 0%）
+PRANGE_ZQ_VOL = ((0.25, (-1.768, -1.316, -0.647, 0.052, 0.731, 1.378, 1.774)),
+                 (0.35, (-1.699, -1.256, -0.62, 0.03, 0.649, 1.209, 1.562)),
+                 (0.50, (-1.55, -1.15, -0.564, 0.035, 0.619, 1.15, 1.492)),
+                 (0.75, (-1.478, -1.092, -0.532, 0.028, 0.57, 1.082, 1.424)),
+                 (99.0, (-1.382, -1.044, -0.527, -0.035, 0.398, 0.859, 1.178)))
+
+
+def prange_zq(sig):
+    for hi, z in PRANGE_ZQ_VOL:
+        if sig < hi:
+            return tuple(zip((0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95), z))
+    return PRANGE_ZQ
 
 
 def prange_sigma(ivol, beta, vix, iv=None):
@@ -6500,9 +6516,8 @@ def prange_sigma(ivol, beta, vix, iv=None):
     return min(max(math.sqrt((b * v / 100) ** 2 + (min(max(ivol, 5), 300) / 100) ** 2), 0.10), 3.0)
 
 
-def prange_cdf(z):
+def prange_cdf(z, q=PRANGE_ZQ):
     """校準過的 z 累積機率（表內線性內插，表外用常態尾巴接）"""
-    q = PRANGE_ZQ
     if z <= q[0][1]:
         return q[0][0] * _ncdf(z) / _ncdf(q[0][1])
     if z >= q[-1][1]:
@@ -6513,14 +6528,15 @@ def prange_cdf(z):
     return 0.5
 
 
-def prange_one(S, sig, days=PRANGE_DAYS):
-    """→ dict(p10, p50, p90, pDn10, pUp10)；S 現價、sig 年化波動（小數）"""
+def prange_one(S, sig, days=PRANGE_DAYS, by_vol=True):
+    """→ dict(p10, p50, p90, pDn10, pUp10)；S 現價、sig 年化波動（小數）；by_vol＝依波動分組校準（歷史波動用）"""
     if not (isnum(S) and S > 0 and isnum(sig) and sig > 0):
         return None
     st_ = sig * math.sqrt(days / 252)
-    zq = dict(PRANGE_ZQ)
+    q = prange_zq(sig) if by_vol else PRANGE_ZQ
+    zq = dict(q)
     return dict(p10=S * math.exp(zq[0.10] * st_), p50=S * math.exp(zq[0.50] * st_), p90=S * math.exp(zq[0.90] * st_),
-                pDn10=prange_cdf(math.log(0.9) / st_), pUp10=1 - prange_cdf(math.log(1.1) / st_))
+                pDn10=prange_cdf(math.log(0.9) / st_, q), pUp10=1 - prange_cdf(math.log(1.1) / st_, q))
 
 
 def prange_table(df, ids, ivmap=None):
@@ -6546,7 +6562,7 @@ def prange_table(df, ids, ivmap=None):
         S = pd.to_numeric(r.get('股價'), errors='coerce')
         iv = ivmap.get(t)
         sig = prange_sigma(r.get('_vol'), r.get('_beta'), r.get('_vix'), iv)
-        o = prange_one(S, sig)
+        o = prange_one(S, sig, by_vol=not (isnum(iv) and iv > 0))
         if o is None:
             rows.append({'股票': t, '名稱': r.get('名稱', ''), '說明': '— 缺股價或波動資料'})
             continue
@@ -8221,7 +8237,7 @@ def parse_stocks(txt):
     return [s.strip().upper() for s in re.split(r'[\n,，、\s]+', txt or '') if s.strip()]
 
 
-APP_VERSION = '2026-12-10 成分股名單自動從 FMP 更新（S&P500／Nasdaq-100）'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
+APP_VERSION = '2026-12-10b 📏股價預估區間依波動分組校準'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
 
 CSS = """
 <style>
@@ -8936,7 +8952,8 @@ def render_batch(st, ss, K):
                 if _reg != '正常' or ((ss.get('_spy_tv') or {}).get('d200') or 0) < 0:
                     st.warning('⚠️ 大盤不在正常狀態：2008/09～2009/03 崩跌期，實際跌破「10%位置」的比例是 25%（正常 10%），下緣要再往下看')
                 st.caption('做法：年化波動＝√[(Beta60×VIX)²＋特有波動²]（有跑🧭選擇權風險體檢就改用該檔選擇權價平 IV）；區間倍數用 2024/11～2026/10 美股 67.5 萬筆回測校準，'
-                           '樣本外實際落在 10%～90% 之間 78.6%（目標 80%），用選擇權 IV 81.8%。因子分數只讓中心偏移 ≤0.5%／20日，遠小於波動，所以中位數≈現價：'
+                           '樣本外實際落在 10%～90% 之間 78.6%（目標 80%），用選擇權 IV 81.8%；2026-12-10 改成依年化波動分五組校準（低波動股原本只有 74%、高波動股 89%），樣本外五組都在 79～82%。'
+                           '⚠️ 正幅度＞負幅度只代表波動大、不代表看漲（回測：幅度差最大的一組 20 日勝率 50.1%、中位數 0%），請用「跌≥10%機率」決定部位大小。因子分數只讓中心偏移 ≤0.5%／20日，遠小於波動，所以中位數≈現價：'
                            '因子選股的優勢是「一籃子平均多賺」，不是讓單一檔變好猜。用途：比較哪檔波動大、決定部位大小與停損距離（例如跌≥10%機率 30% 的股票少買一點）。'
                            '2009 反彈期跌破下緣只有 1%、2008 崩跌 25%：大盤狀態影響遠大於個股。')
             # 2026-12-06 📊 本月配置建議（組合B＋保險）
