@@ -15,6 +15,7 @@ import datetime as dt
 import glob
 import io
 import os
+import re
 import smtplib
 import sys
 import time
@@ -41,14 +42,19 @@ def log(*a):
 
 
 def paths(d):
-    return (os.path.join(STATE, f'progress_{d}.json.gz'), os.path.join(STATE, f'done_{d}.json.gz'),
-            os.path.join(STATE, f'mailed_{d}.txt'))
+    # 檔名加市場前綴：台股、美股放在同一個 repo 也不會互相覆蓋
+    return (os.path.join(STATE, f'us_progress_{d}.json.gz'), os.path.join(STATE, f'us_done_{d}.json.gz'),
+            os.path.join(STATE, f'us_mailed_{d}.txt'))
 
 
 def cleanup(keep_days=10):
     cut = dt.date.today() - dt.timedelta(days=keep_days)
     for f in glob.glob(os.path.join(STATE, '*_20*')):
         try:
+            m = re.search(r'(20\d\d-\d\d-\d\d)', os.path.basename(f))
+            if m and dt.date.fromisoformat(m.group(1)) < cut:
+                os.remove(f)
+            continue
             d = dt.date.fromisoformat(os.path.basename(f).split('_')[1][:10])
             if d < cut:
                 os.remove(f)
@@ -146,6 +152,14 @@ def build_report(cands, pool, K, mk, d):
     t20 = (fp_cur[[c for c in show if c in fp_cur.columns]] if fp_cur is not None else pd.DataFrame())
     tsp = (fp_sp[[c for c in show if c in fp_sp.columns]].head(10) if fp_sp is not None else pd.DataFrame())
     cdf = pd.DataFrame([dict(股票=r['stockId'], 名稱=r.get('name'), 多方力道=r.get('total')) for r in cands[:30]])
+    try:   # 2026-12-13 候選股加「型態確認」（15種進場型態）
+        _sf = U.summary_frame(cands[:30], {}, K, None)
+        if '型態確認' in _sf.columns:
+            cdf['型態確認'] = cdf['股票'].astype(str).map(dict(zip(_sf['股票'].astype(str), _sf['型態確認'])))
+        if '⚡短線' in _sf.columns:   # 2026-12-14
+            cdf['⚡短線'] = cdf['股票'].astype(str).map(dict(zip(_sf['股票'].astype(str), _sf['⚡短線'])))
+    except Exception as ex:  # noqa
+        log('⚠️ 型態確認欄位失敗：', str(ex)[:80])
     return dict(stt=stt, head=head, facts=facts, warns=warns, ins_txt=ins_txt, plan10=plan10, plan5=plan5,
                 t20=t20, tsp=tsp, cands=cdf, n_all=len(pool) + len(cands), n_cand=len(cands), d=d)
 
@@ -163,7 +177,7 @@ def html_report(R):
             + '<h3>📅 因子選股 全市場前20</h3>' + tb(R['t20'])
             + '<h3>S&amp;P＋NDX 因子前10</h3>' + tb(R['tsp'])
             + f"<h3>本月建議候選股（多方力道前30，共 {R['n_cand']} 檔）</h3>" + tb(R['cands'])
-            + f"<p style='color:#888'>全市場分析 {R['n_all']:,} 檔。完整結果：把附件 .json.gz 上傳到 App「📁 從進度檔接續／合併」→ 按開始"
+            + f"<p style='color:#888'>全市場分析 {R['n_all']:,} 檔。完整結果：把附件「完整進度檔」.json.gz 上傳到 App「📁 從進度檔接續／合併」→ 按開始"
               "（只會重跑候選股，幾分鐘）。規則與回測見 App。</p>")
 
 
@@ -177,7 +191,11 @@ def send_mail(R, files):
     m['Subject'] = f"美股全市場 {R['d']}｜{R['head'].split('：')[0]}"
     m['From'], m['To'] = user, ', '.join(to)
     m.set_content('請用支援 HTML 的信箱閱讀')
-    m.add_alternative(html_report(R), subtype='html')
+    if R.get('partial'):
+        m.add_alternative(f"<h3>{R['head']}</h3><p>附件是目前的進度檔。下一次排程會自動接續；如果想先看結果，"
+                          "上傳到 App「🌐 全市場分批自動跑 → 📁 從進度檔接續／合併」→ 開始，App 會從斷點接著跑完。</p>", subtype='html')
+    else:
+        m.add_alternative(html_report(R), subtype='html')
     for name, data, mt in files:
         m.add_attachment(data, maintype=mt[0], subtype=mt[1], filename=name)
     with smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=60) as s:
@@ -185,6 +203,23 @@ def send_mail(R, files):
         s.send_message(m)
     log('📧 已寄出 →', ', '.join(to))
     return True
+
+
+def mail_partial(d, prog, reason):
+    """沒跑完（超時／出錯）也把目前的進度檔寄出：上傳到 App 可以手動接著跑"""
+    if not os.path.exists(prog):
+        return
+    with open(prog, 'rb') as fh:
+        b = fh.read()
+    try:
+        n = len(U.fm_ckpt_load(b).get('done') or [])
+    except Exception:  # noqa
+        n = 0
+    R = dict(d=d, head=f'⏸️ 未完成（{reason}，已分析 {n} 檔）', partial=True)
+    try:
+        send_mail(R, [(f'全市場進度_全美股_{d.replace("-", "")}_{n}檔_未完成.json.gz', b, ('application', 'gzip'))])
+    except Exception as ex:  # noqa
+        log('寄送未完成進度失敗', ex)
 
 
 def main(argv=None):
@@ -237,7 +272,14 @@ def main(argv=None):
     else:
         try:
             cands, pool, K = analyze(token, d, a.max_minutes, a.chunk)
+        except Exception as ex:  # noqa
+            log('❌ 分析中斷', ex)
+            if not a.no_mail:
+                mail_partial(d, prog, f'出錯：{str(ex)[:60]}')
+            raise
         except TimeBudget:
+            if not a.no_mail:
+                mail_partial(d, prog, '時間用完，下次排程接續')
             log(f'⏸️ 時間用完（>{a.max_minutes:.0f} 分），進度已存到 {os.path.basename(prog)}，下次排程接續')
             return 0
     R = build_report(cands, pool, K, mk, d)
@@ -247,7 +289,7 @@ def main(argv=None):
     with open(done_f, 'rb') as fh:
         ck = fh.read()
     files = [(f'美股全市場_{d}.xlsx', xls, ('application', 'vnd.openxmlformats-officedocument.spreadsheetml.sheet')),
-             (f'全市場進度_全美股_{d.replace("-", "")}_{R["n_all"]}檔.json.gz', ck, ('application', 'gzip'))]
+             (f'全市場進度_全美股_{d.replace("-", "")}_{R["n_all"]}檔_完整.json.gz', ck, ('application', 'gzip'))]
     os.makedirs(os.path.join(HERE, 'out'), exist_ok=True)
     for n, b, _ in files:
         with open(os.path.join(HERE, 'out', n), 'wb') as fh:
