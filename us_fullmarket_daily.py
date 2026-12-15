@@ -156,6 +156,9 @@ def build_report(cands, pool, K, mk, d):
         _sf = U.summary_frame(cands[:30], {}, K, None)
         if '型態確認' in _sf.columns:
             cdf['型態確認'] = cdf['股票'].astype(str).map(dict(zip(_sf['股票'].astype(str), _sf['型態確認'])))
+        for _c in ('今日K棒', '均線排列', '⚠️K線警示', '🐇等待'):   # 2026-12-15 講義第2章
+            if _c in _sf.columns:
+                cdf[_c] = cdf['股票'].astype(str).map(dict(zip(_sf['股票'].astype(str), _sf[_c])))
         if '⚡短線' in _sf.columns:   # 2026-12-14
             cdf['⚡短線'] = cdf['股票'].astype(str).map(dict(zip(_sf['股票'].astype(str), _sf['⚡短線'])))
     except Exception as ex:  # noqa
