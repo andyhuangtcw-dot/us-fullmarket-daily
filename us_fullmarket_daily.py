@@ -241,23 +241,21 @@ def main(argv=None):
     cleanup()
     U.set_rate_limit(a.rate)
     now = dt.datetime.now(NY)
-    sess = (now - dt.timedelta(hours=6)).date()   # 美東 18:00～隔天 06:00 都算同一個交易日（夏令時間排程會跨午夜）
-    d = str(sess)
-    since_close = (now - dt.datetime.combine(sess, dt.time(16, 0), tzinfo=NY)).total_seconds() / 3600
-    if not a.force and sess.weekday() >= 5:
-        log('週末，不跑')
-        return 0
-    prog, done_f, mailed = paths(d)
-    if os.path.exists(mailed) and not a.force:
-        log('今天已完成並寄出，不重跑')
+    # 2026-12-15 GitHub 排程常延遲十幾小時：改成「分析 FMP 最新的交易日，還沒寄過就跑」，延遲也不會漏掉前一天
+    today = now.date()
+    if not a.force and today.weekday() < 5 and dt.time(9, 0) <= now.time() < dt.time(17, 30):
+        log(f'美東 {now:%H:%M} 盤中／收盤資料更新中，17:30（美東）後或下一次排程再跑，避免抓到盤中資料')
         return 0
     mk = market_inputs(token)
-    if not a.force and mk['last'] < d:
-        if since_close >= 7:
-            log(f"FMP 最新資料 {mk['last']}，今天（{d}）應是休市日，不跑")
-        else:
-            log(f"FMP 今天的收盤資料還沒到（最新 {mk['last']}），等下一次排程")
+    if not mk.get('last'):
+        log('FMP 沒有大盤資料，等下一次排程')
         return 0
+    d = str(mk['last'])[:10]
+    prog, done_f, mailed = paths(d)
+    if os.path.exists(mailed) and not a.force:
+        log(f'{d} 已完成並寄出，不重跑')
+        return 0
+    log(f'分析交易日：{d}（紐約）')
     if os.path.exists(done_f):
         log('今天已分析完成，直接產生報告')
         with open(done_f, 'rb') as fh:
