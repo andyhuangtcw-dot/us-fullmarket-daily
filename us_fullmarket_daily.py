@@ -148,10 +148,25 @@ def build_report(cands, pool, K, mk, d):
         warns.append('⚠️ 恐慌＋空頭：VIX≥30、保險已啟動 → 維持減半' if ins else '🟢 恐慌加碼時機：VIX≥30、保險未啟動 → 照表持股、不要恐慌賣出')
     if calm:
         warns.append('⚠️ 平靜過熱：SPY 高於 200 日線≥5% 且 VIX<16，因子股優勢可能消失，預期報酬調低（照常持有）')
-    show = ['股票', '名稱', '類股', '股價', '因子分數', '⚠️高風險', '🎯回檔飆股']
+    show = ['股票', '名稱', '類股', '股價', '因子分數', '半年動能(勝大盤pp)', '⚠️高風險', '🎯回檔飆股']
+    if fp_cur is not None and fp_cur.attrs.get('hot_n'):   # 2026-12-18 半年動能過熱排除
+        facts.append(f"🔥 因子選股已排除 {fp_cur.attrs['hot_n']} 檔半年動能過熱（勝大盤 >{U.FACTOR_RS6_CAP}pp）的股票、由下一名遞補")
     t20 = (fp_cur[[c for c in show if c in fp_cur.columns]] if fp_cur is not None else pd.DataFrame())
     tsp = (fp_sp[[c for c in show if c in fp_sp.columns]].head(10) if fp_sp is not None else pd.DataFrame())
     cdf = pd.DataFrame([dict(股票=r['stockId'], 名稱=r.get('name'), 多方力道=r.get('total')) for r in cands[:30]])
+    try:   # 2026-12-17 多方力道旁加「因子分數／因子排名」（全部分析股票裡的排名，算法同每月因子選股：半年動能＋低應計，各取百分位平均）
+        _r6 = pd.to_numeric(dff['_rs6'], errors='coerce')
+        _ac = pd.to_numeric(dff['_accr'], errors='coerce').clip(-100, 100) if '_accr' in dff.columns else pd.Series(np.nan, index=dff.index)
+        _ok = _r6.notna()
+        _sc = ((_r6[_ok].rank(pct=True) + (-_ac[_ok]).rank(pct=True).fillna(0.5)) / 2 * 100).round(1)
+        _ids = dff.loc[_ok, '股票'].astype(str)
+        _smap = dict(zip(_ids, _sc))
+        _rmap = dict(zip(_ids, _sc.rank(ascending=False, method='min').astype(int)))
+        cdf.insert(3, '因子分數', cdf['股票'].astype(str).map(_smap))
+        _hot = set(dff.loc[_ok & (_r6 > U.FACTOR_RS6_CAP), '股票'].astype(str))   # 2026-12-18 過熱不列入因子選股
+        cdf.insert(4, '因子排名', cdf['股票'].astype(str).map(lambda x: (f"{_rmap[x]}/{len(_sc)}" + (' 🔥過熱' if x in _hot else '')) if x in _rmap else '—'))
+    except Exception as ex:  # noqa
+        log('⚠️ 因子分數欄位失敗：', str(ex)[:80])
     try:   # 2026-12-13 候選股加「型態確認」（15種進場型態）
         _sf = U.summary_frame(cands[:30], {}, K, None)
         if '型態確認' in _sf.columns:
