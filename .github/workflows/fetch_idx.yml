@@ -1,0 +1,24 @@
+name: fetch-idx (一次性：下載 S&P500/VIX 日線供回測)
+on:
+  push:
+    branches: [ohlc-job]
+    paths: ['fetch_idx.py']
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: ohlc-job }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install yfinance pandas
+      - run: python fetch_idx.py
+      - run: |
+          git config user.name andyhuangtcw-dot
+          git config user.email andyhuangtcw-dot@users.noreply.github.com
+          git add data
+          git commit -m "data: SPY/GSPC/VIX"
+          git push origin ohlc-job
