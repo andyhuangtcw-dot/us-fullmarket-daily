@@ -1,0 +1,3 @@
+200 https://openapi.twse.com.tw/v1/announcement/notice
+[
+{"Number":"0","Code":"","Name":"","NumberOfAnnouncement":"0","TradingInfoForAttention":"","Date":"","ClosingPrice":"0","PE":"0"}]
