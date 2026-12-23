@@ -1,0 +1,25 @@
+name: fetch-tw-ohlc (一次性：B方案買過股票的日K)
+on:
+  push:
+    branches: [ohlc-job]
+    paths: ['fetch_tw_ohlc.py']
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: ohlc-job }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install requests pandas
+      - run: python fetch_tw_ohlc.py
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+      - if: always()
+        run: |
+          git config user.name andyhuangtcw-dot
+          git config user.email andyhuangtcw-dot@users.noreply.github.com
+          git add data && git commit -m "data: tw ohlc for limit test" && git pull --rebase -q origin ohlc-job && git push origin ohlc-job
