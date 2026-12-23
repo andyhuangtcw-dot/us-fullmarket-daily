@@ -1,0 +1,25 @@
+name: fetch-tpex-idx (一次性：櫃買／加權指數)
+on:
+  push:
+    branches: [ohlc-job]
+    paths: ['fetch_tpex_idx.py']
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: ohlc-job }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install requests pandas
+      - run: python fetch_tpex_idx.py
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+      - if: always()
+        run: |
+          git config user.name andyhuangtcw-dot
+          git config user.email andyhuangtcw-dot@users.noreply.github.com
+          git add data && git commit -m "data: tpex taiex index" && git pull --rebase -q origin ohlc-job && git push origin ohlc-job
