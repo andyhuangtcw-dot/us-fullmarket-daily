@@ -1,0 +1,25 @@
+name: fetch-mkt-tpex (一次性：上櫃整體融資／法人)
+on:
+  push:
+    branches: [ohlc-job]
+    paths: ['fetch_mkt_tpex.py']
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: ohlc-job }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install requests pandas
+      - run: python fetch_mkt_tpex.py
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+      - if: always()
+        run: |
+          git config user.name andyhuangtcw-dot
+          git config user.email andyhuangtcw-dot@users.noreply.github.com
+          git add data && git commit -m "data: tpex market chip" && git pull --rebase -q origin ohlc-job && git push origin ohlc-job
