@@ -4,13 +4,13 @@ tok = os.environ.get('FINMIND_TOKEN', '')
 ids = open('data/tw_chip_ids.txt').read().split()
 S = requests.Session()
 def get(ds, sid):
-    for k in range(6):
+    for k in range(80):
         try:
             r = S.get('https://api.finmindtrade.com/api/v4/data', params=dict(dataset=ds, data_id=sid, start_date='2013-09-01', end_date='2026-12-31', token=tok), timeout=120)
             j = r.json()
             if r.status_code == 200: return pd.DataFrame(j.get('data', []))
             print(ds, sid, r.status_code, j.get('msg'), flush=True)
-            time.sleep(60 if r.status_code == 402 else 5)
+            time.sleep(60 if r.status_code == 402 else 5)  # 402：每小時額度用完，最多等約 80 分鐘
         except Exception as e:
             print(ds, sid, 'err', e, flush=True); time.sleep(5)
     return pd.DataFrame()
@@ -25,7 +25,10 @@ JOBS = [('TaiwanStockShareholding', ['date', 'stock_id', 'ForeignInvestmentShare
         ('TaiwanStockMarginPurchaseShortSale', ['date', 'stock_id', 'MarginPurchaseTodayBalance', 'ShortSaleTodayBalance'], None, 'tw_chip_mg'),
         ('TaiwanStockHoldingSharesPer', None, hold, 'tw_chip_hold')]
 t0 = time.time()
+ONLY = os.environ.get('JOB', '')
 for ds, cols, fn, out in JOBS:
+    if ONLY and out != ONLY: continue
+    if os.path.exists(f'data/{out}.csv.gz') and not os.environ.get('RETRY_MISSING'): continue
     L, miss = [], []
     for i, sid in enumerate(ids):
         d = get(ds, sid)
