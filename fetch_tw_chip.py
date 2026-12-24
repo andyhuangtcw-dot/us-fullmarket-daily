@@ -1,4 +1,5 @@
 # 一次性：個股外資持股比例、融資融券餘額、股權分散表（千張/400張大戶），2013-09 起
+# 第3輪：只剩股權分散表（已存在的檔案會跳過）
 import os, time, requests, pandas as pd
 tok = os.environ.get('FINMIND_TOKEN', '')
 ids = open('data/tw_chip_ids.txt').read().split()
