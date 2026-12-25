@@ -1,0 +1,18 @@
+name: check-token (一次性：確認 FinMind 帳號等級)
+on:
+  push:
+    branches: [ohlc-job]
+    paths: ['check_token.py']
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: ohlc-job }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install requests
+      - run: python check_token.py
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
