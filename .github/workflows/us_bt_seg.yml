@@ -1,0 +1,28 @@
+name: us-bt-seg (美股長期驗證回測，改 us_bt_queue.txt 推送才會跑)
+on:
+  push:
+    branches: [us-bt-job]
+    paths: ['us_bt_queue.txt']
+concurrency: { group: us-bt-seg, cancel-in-progress: false }
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: us-bt-job }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -r requirements.txt pyarrow
+      - run: python us_bt_seg.py
+        timeout-minutes: 335
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+          BUDGET_MIN: '320'
+      - if: always()
+        run: |
+          git config user.name andyhuangtcw-dot
+          git config user.email andyhuangtcw-dot@users.noreply.github.com
+          git add data/usbt && git commit -m "data: 美股長期驗證回測" && git pull --rebase -q origin us-bt-job && git push origin us-bt-job || true
