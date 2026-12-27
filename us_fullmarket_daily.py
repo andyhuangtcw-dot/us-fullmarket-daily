@@ -190,10 +190,11 @@ def build_report(cands, pool, K, mk, d):
 #   回測 2008-04～2026-11（每週模擬、TQQQ 以 3 倍 QQQ 合成）：年化約 31%，最大回撤約 −31%；逐年前推驗證 2010～2026 年化 27～34%
 X2_N, X2_SEC, X2_TGT, X2_LMAX, X2_REFRESH = 5, 2, 0.30, 3.0, 4
 X2_PAPER = os.path.join(STATE, 'x2_paper.json')
+X2B_PAPER = os.path.join(STATE, 'x2big_paper.json')   # 2026-12-28 大型股版（S&P＋NDX）
 X2_COST = 0.001   # 每次換倉成交金額的成本（手續費＋滑價約略）
 
 
-def x2_picks(dff):
+def x2_picks(dff, big=False):
     """同回測：半年動能百分位＋低應計百分位 平均 → 排除追高組合 → 每類股最多 2 檔 → 前 5"""
     d = dff.copy()
     r6 = pd.to_numeric(d['_rs6'], errors='coerce')
@@ -202,6 +203,8 @@ def x2_picks(dff):
     d['_x2'] = (r6.loc[d.index].rank(pct=True) + (-ac.loc[d.index]).rank(pct=True).fillna(0.5)) / 2 * 100
     if '_chase' in d.columns:
         d = d[~d['_chase'].fillna(False).astype(bool)]
+    if big:   # 2026-12-28 大型股版：只從 S&P 500＋NASDAQ 100 選（分數仍是全市場百分位，同回測）
+        d = d[d['股票'].astype(str).str.upper().isin(set(U.SP500_LIST) | set(U.NASDAQ100_LIST))]
     d = d.sort_values('_x2', ascending=False)
     sec = d['_sec'].fillna('').astype(str) if '_sec' in d.columns else pd.Series('', index=d.index)
     d = d[sec.groupby(sec).cumcount().lt(X2_SEC) | sec.eq('')]
@@ -216,9 +219,9 @@ def x2_signal(mk, dff):
     lead = bool(U.isnum(mk.get('rel60')) and mk['rel60'] > 0)
     vol = float(q.pct_change().iloc[-20:].std() * np.sqrt(252)) if len(q) > 21 else float('nan')
     L = float(min(max(X2_TGT / vol, 1.0), X2_LMAX)) if vol == vol and vol > 0 else 1.0
-    pk = x2_picks(dff)
-    return dict(bear=bear, lead=lead, vol=vol, L=L, picks=[str(x) for x in pk['股票']],
-                names=dict(zip(pk['股票'].astype(str), pk['名稱'].astype(str))),
+    pk, pb = x2_picks(dff), x2_picks(dff, big=True)
+    return dict(bear=bear, lead=lead, vol=vol, L=L, picks=[str(x) for x in pk['股票']], picks_big=[str(x) for x in pb['股票']],
+                names={**dict(zip(pk['股票'].astype(str), pk['名稱'].astype(str))), **dict(zip(pb['股票'].astype(str), pb['名稱'].astype(str)))},
                 px={str(k): float(v) for k, v in zip(dff['股票'], pd.to_numeric(dff['股價'], errors='coerce')) if v == v and v > 0})
 
 
@@ -236,10 +239,11 @@ def x2_weights(sig, fac):
     return {k: v for k, v in w.items() if v > 1e-6}
 
 
-def x2_paper(d, sig, token):
+def x2_paper(d, sig, token, path=None, key='picks'):
     """模擬淨值（不下單）：每週第一個報告日決定目標配置 → 下一個報告日收盤成交；因子 5 檔每 4 週換一次"""
     import json
-    st = json.load(open(X2_PAPER, encoding='utf-8')) if os.path.exists(X2_PAPER) else \
+    path = path or X2_PAPER
+    st = json.load(open(path, encoding='utf-8')) if os.path.exists(path) else \
         dict(start=d, cash=100.0, pos={}, pend=None, hist=[], fac=[], age=0, wk='', trades=0)
     if st['hist'] and st['hist'][-1][0] >= d:
         return st
@@ -255,8 +259,10 @@ def x2_paper(d, sig, token):
         return px[sym]
     for sym, p in st['pos'].items():   # 1) 依今天收盤重算市值（抓不到就沿用）
         c = close(sym)
-        if c:
+        if c and 0.4 < c / p['last'] < 1.6:   # 單日漲跌超過 60% 視為價格異常（來源不同／分割），沿用前一天
             p['val'] *= c / p['last']; p['last'] = c
+        elif c:
+            log(f'⚠️ X2 {sym} 價格異常 {p["last"]}→{c}，沿用前一天')
     nav = st['cash'] + sum(p['val'] for p in st['pos'].values())
     if st.get('pend'):   # 2) 執行上次決定的目標配置
         tgt = st['pend']; turn = 0.0
@@ -276,19 +282,19 @@ def x2_paper(d, sig, token):
     wk = f'{y}-W{wn:02d}'
     if wk != st.get('wk'):   # 3) 每週第一個報告日：決定下一個報告日的目標配置
         if st['age'] % X2_REFRESH == 0 or not st.get('fac'):
-            st['fac'] = sig['picks']
+            st['fac'] = sig[key]
         st['age'] += 1; st['wk'] = wk
         st['pend'] = x2_weights(sig, st['fac'])
         st['cur'] = dict(st['pend']); st['cur_d'] = d; st['cur_state'] = [sig['bear'], sig['lead'], round(sig['L'], 2)]
     prev = st['hist'][-1][1] if st['hist'] else 100.0
     st['hist'].append([d, round(nav, 4)])
-    with open(X2_PAPER, 'w', encoding='utf-8') as f:
+    with open(path, 'w', encoding='utf-8') as f:
         json.dump(st, f, ensure_ascii=False)
     st['_day'] = (nav / prev - 1) * 100
     return st
 
 
-def x2_html(sig, st):
+def x2_html(sig, st, title='全美股', key='picks', note=''):
     if not sig:
         return ''
     nm = {k: v for k, v in sig['names'].items() if v and v.strip() and v.strip() != k}
@@ -296,18 +302,18 @@ def x2_html(sig, st):
     fmt = lambda w: '、'.join(f"{k}{('（' + nm[k][:14] + '）') if k in nm else ''} {v * 100:.0f}%" for k, v in sorted(w.items(), key=lambda x: -x[1]))
     st = st or {}
     cur, cs = st.get('cur'), st.get('cur_state')
-    h = f"<h3>🅧 X2 方案（美股，每週檢查）：{lab(*cs[:2]) if cs else lab(sig['bear'], sig['lead'])}</h3><p>"
+    h = f"<h3>🅧 X2 方案・{title}（每週檢查）：{lab(*cs[:2]) if cs else lab(sig['bear'], sig['lead'])}</h3><p>{note}"
     if cur:
         h += f"本週配置（{st.get('cur_d')} 決定，" + ('下一個報告日收盤調整' if st.get('pend') else '已調整完成') + f"）：{fmt(cur)}<br>"
     today = lab(sig['bear'], sig['lead'])
     h += f"今日訊號：{today}｜槓桿 {sig['L']:.2f} 倍（QQQ 近20日年化波動 {sig['vol'] * 100:.0f}%）"
     if cs and (cs[0] != sig['bear'] or cs[1] != sig['lead']):
         h += '　⚠️ 與本週配置不同，下週第一個報告日才調整'
-    fac = st.get('fac') or sig['picks']
+    fac = st.get('fac') or sig[key]
     h += f"<br>因子 5 檔（每 4 週換，這次：{'、'.join(f'{s}' + (f'（{nm[s][:14]}）' if s in nm else '') for s in fac)}）"
     if st.get('hist'):
         nav = st['hist'][-1][1]
-        h += f"<br>📒 X2 模擬淨值（{st['start']} 起＝100，不下單、扣約 0.1% 換倉成本）：<b>{nav:.2f}</b>（今天 {st.get('_day', 0):+.2f}%，累計 {nav - 100:+.1f}%）"
+        h += f"<br>📒 模擬淨值（{st['start']} 起＝100，不下單、扣約 0.1% 換倉成本）：<b>{nav:.2f}</b>（今天 {st.get('_day', 0):+.2f}%，累計 {nav - 100:+.1f}%）"
     return h + ("<br><span style='color:#888'>規則：QQQ 近60日強於 SPY → 100% QQQ＋TQQQ（槓桿＝30%÷波動，1～3 倍，TQQQ 佔 (槓桿−1)/2）；"
                 "否則 100% 因子前5（每類股≤2、每4週換、不停損）；SPY 跌破 200 日線且 200 日線下彎 → 一半放 IEF。"
                 "回測 2008～2026 年化約 31%、最大回撤約 −31%（TQQQ 為合成、2017 年後偏樂觀），用模擬淨值驗證中</span></p>")
@@ -433,8 +439,10 @@ def main(argv=None):
     try:   # 2026-12-28 X2 方案訊號＋模擬淨值
         _sig = x2_signal(mk, U.lite_factor_frame(pool + cands, K))
         _st = x2_paper(d, _sig, token)
-        R['x2h'] = x2_html(_sig, _st)
-        log('🅧 X2', '空頭' if _sig['bear'] else '多頭', 'QQQ領先' if _sig['lead'] else '擴散', f"L={_sig['L']:.2f}", _sig['picks'])
+        _sb = x2_paper(d, _sig, token, X2B_PAPER, 'picks_big')
+        R['x2h'] = (x2_html(_sig, _st, '全美股選5檔', 'picks', '回測年化約 31%、最大回撤約 −32%｜')
+                    + x2_html(_sig, _sb, 'S&amp;P500＋NASDAQ100 選5檔', 'picks_big', '大型股版：回測年化約 26%、最大回撤約 −33%（指數部位同上，只差因子 5 檔）｜'))
+        log('🅧 X2', '空頭' if _sig['bear'] else '多頭', 'QQQ領先' if _sig['lead'] else '擴散', f"L={_sig['L']:.2f}", _sig['picks'], _sig['picks_big'])
     except Exception as ex:  # noqa
         log('⚠️ X2 失敗：', str(ex)[:120])
     log('🧭', R['head'], '｜', '；'.join(R['facts'][1:3]))
