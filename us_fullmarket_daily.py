@@ -319,12 +319,150 @@ def x2_html(sig, st, title='全美股', key='picks', note=''):
                 "回測 2008～2026 年化約 31%、最大回撤約 −31%（TQQQ 為合成、2017 年後偏樂觀），用模擬淨值驗證中</span></p>")
 
 
+# ── 2026-12-28 W 底觀察清單（因子前 5%）：回測 2008～2026 每筆勝率約 70%、比 SPY 多約 1～3%（B版 2 項皆符合：勝率 77～88%）──
+WB_TOP, WB_LOG = 0.95, os.path.join(STATE, 'wb_signals.csv')
+
+
+def wb_detect(cl, vol):
+    """同回測：前 60 天內兩個低點（差 ≤5%、間隔 ≥10 天、第二底在後 40 天內），中間反彈 ≥8%，前高到底部跌 ≥15%，今天收盤剛突破頸線"""
+    import math
+    if len(cl) < 62:
+        return None
+    lp = [math.log(x) for x in cl]
+    if any(abs(lp[i] - lp[i - 1]) > 0.37 for i in range(len(lp) - 61, len(lp))):   # 單日 ±45% → 可能是分割未還原，跳過
+        return None
+    i = len(lp) - 1; seg = lp[i - 60:i]; H = max(seg)
+    l2p = 20 + min(range(40), key=lambda k: seg[20 + k]); L2 = seg[l2p]
+    if l2p < 10 + 9:
+        return None
+    l1p = min(range(l2p - 9), key=lambda k: seg[k]); L1 = seg[l1p]
+    if not (l2p - l1p >= 10 and abs(L2 - L1) <= math.log(1.05)):
+        return None
+    M = max(seg[l1p:l2p]); lo = min(L1, L2)
+    if not (M - max(L1, L2) >= math.log(1.08) and lp[i] > M and lp[i - 1] <= M and H - lo >= math.log(1 / 0.85)):
+        return None
+    v20 = sum(vol[-20:]) / 20 if len(vol) >= 20 and sum(vol[-20:]) > 0 else None
+    vr = vol[-1] / v20 if v20 else float('nan')
+    v20b = [sum(vol[max(0, k - 19):k + 1]) / len(vol[max(0, k - 19):k + 1]) for k in [len(vol) - 61 + l2p]]
+    vr2 = vol[len(vol) - 61 + l2p] / v20b[0] if v20b[0] else float('nan')
+    e = math.exp
+    neck, low = e(M), e(lo)
+    plus = {'第二底較低': L2 < L1, '兩底間隔<20天': l2p - l1p < 20, '距前高≥10%': H - lp[i] >= math.log(1.10),
+            '突破量比≥1.5': vr >= 1.5, '第二底爆量': vr2 >= 1.3, '突破前5日漲≥12%': lp[i] - lp[i - 5] >= math.log(1.12)}
+    return dict(close=cl[-1], neck=neck, low=low, tgt=neck + (neck - low), tgt5=neck + (neck - low) / 2, high=e(H),
+                plus=[k for k, v in plus.items() if v], B=plus['第二底較低'] and plus['兩底間隔<20天'])
+
+
+def wb_scan(dff, token, d):
+    d0 = dff.copy()
+    r6 = pd.to_numeric(d0['_rs6'], errors='coerce'); ac = pd.to_numeric(d0.get('_accr'), errors='coerce').clip(-100, 100)
+    d0 = d0[r6.notna()]
+    d0['_x2'] = (r6.loc[d0.index].rank(pct=True) + (-ac.loc[d0.index]).rank(pct=True).fillna(0.5)) / 2
+    d0['_fp'] = d0['_x2'].rank(pct=True)
+    c = d0[(d0['_fp'] >= WB_TOP) & ~d0.get('_chase', pd.Series(False, index=d0.index)).fillna(False).astype(bool)]
+    out = []
+    for _, r in c.iterrows():
+        try:
+            b = U.fetch_price(str(r['股票']), token, 100)
+        except Exception:  # noqa
+            continue
+        if not b or str(b[-1]['date'])[:10] != d:
+            continue
+        w = wb_detect([x['close'] for x in b], [x.get('volume', 0) for x in b])
+        if w:
+            out.append(dict(date=d, stock=str(r['股票']), name=str(r.get('名稱', ''))[:20], fp=round(float(r['_fp']) * 100, 1), **w))
+    if out:
+        import csv
+        new = not os.path.exists(WB_LOG)
+        with open(WB_LOG, 'a', newline='', encoding='utf-8') as f:
+            wr = csv.writer(f)
+            if new:
+                wr.writerow(['date', 'stock', 'name', '因子百分位', 'close', 'neck', 'low', '等幅目標', '半幅目標', '前高', '加分項', 'B版'])
+            for o in out:
+                wr.writerow([o['date'], o['stock'], o['name'], o['fp'], round(o['close'], 2), round(o['neck'], 2), round(o['low'], 2),
+                             round(o['tgt'], 2), round(o['tgt5'], 2), round(o['high'], 2), '、'.join(o['plus']), int(o['B'])])
+    return out, len(c)
+
+
+WB_TRADES = os.path.join(STATE, 'wb_trades.json')
+WB_CAP = 60
+
+
+def wb_track(d, token, new):
+    """W 底持倉追蹤：新訊號加入；每天依收盤判斷 停利（≥等幅目標）／到期（滿 60 個交易日）"""
+    import json
+    tr = json.load(open(WB_TRADES, encoding='utf-8')) if os.path.exists(WB_TRADES) else []
+    seen = {(t['date'], t['stock']) for t in tr}
+    for o in new or []:
+        if (o['date'], o['stock']) not in seen:
+            tr.append(dict(date=o['date'], stock=o['stock'], name=o['name'], entry=round(o['close'], 4), tgt=round(o['tgt'], 4),
+                           tgt5=round(o['tgt5'], 4), B=bool(o['B']), days=0, last=round(o['close'], 4), status='持有', last_d=d))
+    exits = []
+    for t in tr:
+        if t['status'] != '持有' or t['date'] == d or t.get('last_d') == d:
+            continue
+        try:
+            b = U.fetch_price(t['stock'], token, 5)
+            c = float(b[-1]['close']) if b and str(b[-1]['date'])[:10] == d else None
+        except Exception:  # noqa
+            c = None
+        if not c:
+            continue
+        if not (0.4 < c / t['last'] < 1.6):   # 價格異常（分割等）→ 標記請人工確認
+            t['note'] = f'{d} 價格異常 {t["last"]}→{c}，請人工確認'; continue
+        t['days'] += 1; t['last'] = c; t['last_d'] = d
+        if c >= t['tgt']:
+            t.update(status='停利', exit_d=d, ret=round((c / t['entry'] - 1) * 100, 2)); exits.append(t)
+        elif t['days'] >= WB_CAP:
+            t.update(status='到期', exit_d=d, ret=round((c / t['entry'] - 1) * 100, 2)); exits.append(t)
+    with open(WB_TRADES, 'w', encoding='utf-8') as f:
+        json.dump(tr, f, ensure_ascii=False, indent=0)
+    return tr, exits
+
+
+def wb_track_html(tr, exits, d):
+    if tr is None:
+        return ''
+    h = ''
+    if exits:
+        h += "<p><b>🔔 W 底出場訊號（今天收盤賣出）：</b><br>" + '<br>'.join(
+            f"{'🔔 停利' if t['status'] == '停利' else '⏰ 到期'}　{t['stock']}（{t['name'][:14]}）{t['date']} 買 {t['entry']:.2f} → 今收 {t['last']:.2f}，"
+            f"報酬 {t['ret']:+.1f}%，持有 {t['days']} 天" for t in exits) + "</p>"
+    op = [t for t in tr if t['status'] == '持有']
+    if op:
+        h += ("<p><b>W 底持倉追蹤（模擬，不下單）</b></p><table><tr><th>股票</th><th>進場日</th><th>進場價</th><th>今收</th><th>報酬</th><th>半幅目標</th>"
+              "<th>等幅目標</th><th>距目標</th><th>已持有／60天</th></tr>" + ''.join(
+                  f"<tr><td>{'⭐B ' if t['B'] else ''}{t['stock']}</td><td>{t['date']}</td><td>{t['entry']:.2f}</td><td>{t['last']:.2f}</td>"
+                  f"<td>{(t['last'] / t['entry'] - 1) * 100:+.1f}%</td><td>{t['tgt5']:.2f}{' ✅' if t['last'] >= t['tgt5'] else ''}</td><td><b>{t['tgt']:.2f}</b></td>"
+                  f"<td>{(t['tgt'] / t['last'] - 1) * 100:+.1f}%</td><td>{t['days']}{' ⚠️' + t['note'] if t.get('note') else ''}</td></tr>" for t in op) + "</table>")
+    done = [t for t in tr if t['status'] in ('停利', '到期')]
+    if done:
+        rs = [t['ret'] for t in done]
+        h += (f"<p style='color:#888'>已結束 {len(done)} 筆：平均 {sum(rs) / len(rs):+.1f}%，勝率 {sum(r > 0 for r in rs) / len(rs) * 100:.0f}%"
+              f"（停利 {sum(t['status'] == '停利' for t in done)}、到期 {sum(t['status'] == '到期' for t in done)}）</p>")
+    return h
+
+
+def wb_html(res):
+    if res is None:
+        return ''
+    out, n = res
+    h = (f"<h3>🅦 W 底突破觀察（因子前 5%、排除追高，今天掃描 {n} 檔）</h3>")
+    if not out:
+        return h + "<p style='color:#888'>今天沒有訊號（回測平均一年約 10～16 次）</p>"
+    rows = ''.join(f"<tr><td>{'⭐B ' if o['B'] else ''}{o['stock']}</td><td>{o['name']}</td><td>{o['fp']:.1f}</td><td>{o['close']:.2f}</td>"
+                   f"<td>{o['neck']:.2f}</td><td>{o['tgt5']:.2f}</td><td><b>{o['tgt']:.2f}</b></td><td>{o['low']:.2f}</td><td>{'、'.join(o['plus']).replace('<', '&lt;') or '－'}</td></tr>" for o in out)
+    return (h + "<table><tr><th>股票</th><th>名稱</th><th>因子百分位</th><th>收盤</th><th>頸線</th><th>半幅目標</th><th>等幅目標</th><th>兩底低點</th><th>加分項</th></tr>"
+            + rows + "</table><p style='color:#888'>規則：今天收盤買進；漲到等幅目標（頸線＋底部深度）賣出，最多持有 60 天，不設停損（回測加停損反而變差）。"
+              "⭐B＝第二底較低且兩底間隔 &lt;20 天，回測勝率約 77～88%。只是觀察清單，不納入模擬淨值。回測：因子前 5% 每筆平均 +5%、勝率約 70%、比 SPY 多 1～3%（樣本少）</p>")
+
+
 def html_report(R):
     css = ('<style>body{font-family:-apple-system,"Noto Sans TC",sans-serif;font-size:14px}'
            'table{border-collapse:collapse;margin:6px 0 14px}td,th{border:1px solid #ccc;padding:3px 8px;font-size:13px}'
            'th{background:#f3f3f3}h3{margin:16px 0 4px}</style>')
     tb = lambda df: df.to_html(index=False, border=0, na_rep='', float_format=lambda x: f'{x:,.2f}') if df is not None and len(df) else '<p>（無）</p>'
-    return (css + R.get('x2h', '') + f"<h2>🧭 {R['head']}</h2><p>" + '<br>'.join(R['facts']) + '</p>'
+    return (css + R.get('x2h', '') + R.get('wbh', '') + f"<h2>🧭 {R['head']}</h2><p>" + '<br>'.join(R['facts']) + '</p>'
             + ''.join(f'<p><b>{w}</b></p>' for w in R['warns'])
             + f"<p>{R['ins_txt'].replace('**', '')}</p>"
             + '<h3>本月配置（核心：全市場前10，預設）</h3>' + tb(R['plan10'])
@@ -445,6 +583,13 @@ def main(argv=None):
         log('🅧 X2', '空頭' if _sig['bear'] else '多頭', 'QQQ領先' if _sig['lead'] else '擴散', f"L={_sig['L']:.2f}", _sig['picks'], _sig['picks_big'])
     except Exception as ex:  # noqa
         log('⚠️ X2 失敗：', str(ex)[:120])
+    try:   # 2026-12-28 W 底觀察清單
+        _wb = wb_scan(U.lite_factor_frame(pool + cands, K), token, d)
+        _tr, _ex = wb_track(d, token, _wb[0])
+        R['wbh'] = wb_html(_wb) + wb_track_html(_tr, _ex, d)
+        log('🅦 W底', len(_wb[0]), '檔訊號／掃描', _wb[1])
+    except Exception as ex:  # noqa
+        log('⚠️ W底掃描失敗：', str(ex)[:120])
     log('🧭', R['head'], '｜', '；'.join(R['facts'][1:3]))
     xls = U.sheets_to_xlsx([('🧭配置_全市場前10', R['plan10']), ('🧭配置_SP＋NDX前5', R['plan5']),
                             ('因子前20_全市場', R['t20']), ('SP＋NDX前10', R['tsp']), ('候選股', R['cands'])])
