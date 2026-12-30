@@ -345,6 +345,92 @@ def x2_html(sig, st, title='全美股', key='picks', note=''):
                 "回測 2008-09～2026（含息、空頭放 IEF、扣成本）年化約 25.6%、最大回撤約 −34%；扣回看期偏誤後預期約 20%，用模擬淨值驗證中</span></p>")
 
 
+# ── 2026-12-30 Y方案（美股品質股 30 檔）：S&P500＋NASDAQ100 裡「毛利／總資產（GPA）百分位＋低應計百分位」綜合分數前 30 檔，
+#   等權、每年第一個報告日換一次（下一個報告日收盤成交）、不停損。回測 2013～2026：年化約 18.3%、最大回撤約 −31.8%（SPY 14.3%／−33.7%，QQQ 18.9%／−35.1%），
+#   名單用目前成分股（有存活者偏誤，實際可能低 1～2 點）。跟 X2 相關係數約 0.7，定位是「低維護的長期核心持股」
+Y_N, Y_PAPER, Y_COST = 30, os.path.join(STATE, 'y_paper.json'), 0.001
+
+
+def y_picks(pool):
+    big = set(U.SP500_LIST) | set(U.NASDAQ100_LIST)
+    rows = []
+    for p_ in pool:
+        rw = p_.get('row') or {}
+        sid = str(p_.get('stockId'))
+        g, a = rw.get('gpa'), rw.get('accr')
+        if sid.upper() in big and U.isnum(g) and U.isnum(a):
+            rows.append(dict(sid=sid, name=p_.get('name') or '', gpa=float(g), accr=float(a)))
+    d = pd.DataFrame(rows).drop_duplicates('sid')
+    if d.empty:
+        return [], {}, 0
+    d['sc'] = d.gpa.rank(pct=True) + (1 - d.accr.rank(pct=True))
+    d = d.sort_values('sc', ascending=False).head(Y_N)
+    return list(d.sid), dict(zip(d.sid, d.name)), len(rows)
+
+
+def y_paper(d, picks, px, token):
+    """模擬淨值：每年第一個報告日決定名單 → 下一個報告日收盤成交；2027 年第一個報告日開始"""
+    import json
+    st = json.load(open(Y_PAPER, encoding='utf-8')) if os.path.exists(Y_PAPER) else None
+    if st is None:
+        if d < '2027-01-01':
+            return None
+        st = dict(start=d, cash=100.0, pos={}, pend=None, hist=[], year=0, picks=[])
+    if st['hist'] and st['hist'][-1][0] >= d:
+        return st
+    px = dict(px)
+
+    def close(sym):
+        if sym not in px:
+            try:
+                b = U.fetch_price(sym, token, 10)
+                px[sym] = float(b[-1]['close']) if b and str(b[-1]['date'])[:10] == d else None
+            except Exception:  # noqa
+                px[sym] = None
+        return px[sym]
+    for sym, q in st['pos'].items():
+        c = close(sym)
+        if c and 0.4 < c / q['last'] < 1.6:
+            q['val'] *= c / q['last']; q['last'] = c
+    nav = st['cash'] + sum(q['val'] for q in st['pos'].values())
+    if st.get('pend'):
+        tgt = st['pend']; turn = 0.0
+        for sym in list(st['pos']):
+            if sym not in tgt:
+                turn += st['pos'][sym]['val']; st['pos'].pop(sym)
+        ok = [x for x in tgt if close(x)]
+        for sym in ok:
+            v = nav / len(ok); old = st['pos'].get(sym, {}).get('val', 0.0)
+            turn += abs(v - old); st['pos'][sym] = dict(val=v, last=close(sym), entry=close(sym))
+        st['cash'] = nav - sum(q['val'] for q in st['pos'].values()) - turn * Y_COST
+        st['pend'] = None; nav = st['cash'] + sum(q['val'] for q in st['pos'].values())
+    y = int(d[:4])
+    if st.get('year') != y and picks:   # 每年第一個報告日：決定今年名單
+        st['year'] = y; st['picks'] = list(picks); st['pend'] = list(picks); st['pick_d'] = d
+    prev = st['hist'][-1][1] if st['hist'] else 100.0
+    st['hist'].append([d, round(nav, 4)])
+    with open(Y_PAPER, 'w', encoding='utf-8') as f:
+        json.dump(st, f, ensure_ascii=False)
+    st['_day'] = (nav / prev - 1) * 100
+    return st
+
+
+def y_html(picks, names, n_u, st):
+    lab = lambda L: '、'.join(f"{s}" + (f"（{names[s][:12]}）" if names.get(s) and names[s].strip() != s else '') for s in L)
+    h = "<h3>🅨 Y方案・美股品質股 30 檔（每年換一次）</h3><p>"
+    if st and st.get('picks'):
+        h += f"{st['year']} 年名單（{st.get('pick_d')} 決定，{'下一個報告日收盤買進' if st.get('pend') else '持有中'}）：{lab(st['picks'])}<br>"
+        nav = st['hist'][-1][1]
+        h += f"📒 模擬淨值（{st['start']} 起＝100，等權、扣約 0.1% 換倉成本）：<b>{nav:.2f}</b>（今天 {st.get('_day', 0):+.2f}%，累計 {nav - 100:+.1f}%）<br>"
+        if picks and set(picks) != set(st['picks']):
+            h += f"<span style='color:#888'>今天若重選會換掉 {len(set(st['picks']) - set(picks))} 檔（只供參考，明年第一個報告日才換）</span><br>"
+    else:
+        h += f"2027 年第一個報告日開始；今天的參考名單（{n_u} 檔大型股中排名）：{lab(picks)}<br>"
+    return h + ("<span style='color:#888'>規則：S&amp;P500＋NASDAQ100 成分股，依「毛利／總資產（GPA）」百分位＋「低應計比率」百分位的綜合分數取前 30 檔，等權、每年第一個報告日換一次、不停損。"
+                "回測 2013～2026 年化約 18.3%、最大回撤約 −31.8%（SPY 14.3%／−33.7%，QQQ 18.9%／−35.1%）；用目前成分股回測有存活者偏誤，實際可能低 1～2 點。"
+                "定位：低維護的長期核心持股（跟 X2 相關係數約 0.7，兩個一起放分散效果有限）</span></p>")
+
+
 # ── 2026-12-28 W 底觀察清單（因子前 5%）：回測 2008～2026 每筆勝率約 70%、比 SPY 多約 1～3%（B版 2 項皆符合：勝率 77～88%）──
 WB_TOP, WB_LOG = 0.95, os.path.join(STATE, 'wb_signals.csv')
 
@@ -488,7 +574,7 @@ def html_report(R):
            'table{border-collapse:collapse;margin:6px 0 14px}td,th{border:1px solid #ccc;padding:3px 8px;font-size:13px}'
            'th{background:#f3f3f3}h3{margin:16px 0 4px}</style>')
     tb = lambda df: df.to_html(index=False, border=0, na_rep='', float_format=lambda x: f'{x:,.2f}') if df is not None and len(df) else '<p>（無）</p>'
-    return (css + R.get('x2h', '') + R.get('wbh', '') + f"<h2>🧭 {R['head']}</h2><p>" + '<br>'.join(R['facts']) + '</p>'
+    return (css + R.get('x2h', '') + R.get('yh', '') + R.get('wbh', '') + f"<h2>🧭 {R['head']}</h2><p>" + '<br>'.join(R['facts']) + '</p>'
             + ''.join(f'<p><b>{w}</b></p>' for w in R['warns'])
             + f"<p>{R['ins_txt'].replace('**', '')}</p>"
             + '<h3>本月配置（核心：全市場前10，預設）</h3>' + tb(R['plan10'])
@@ -604,11 +690,18 @@ def main(argv=None):
         _sig = x2_signal(mk, U.lite_factor_frame(pool + cands, K))
         _st = x2_paper(d, _sig, token)
         _sb = x2_paper(d, _sig, token, X2B_PAPER, 'picks_big')
-        R['x2h'] = (x2_html(_sig, _st, '全美股選5檔', 'picks', '回測年化約 31%、最大回撤約 −32%｜')
-                    + x2_html(_sig, _sb, 'S&amp;P500＋NASDAQ100 選5檔', 'picks_big', '大型股版：回測年化約 26%、最大回撤約 −33%（指數部位同上，只差因子 5 檔）｜'))
+        R['x2h'] = (x2_html(_sig, _st, '全美股選5檔', 'picks', '回測 2008-09～2026（平衡槓桿、分4份、週一決定週二成交）年化約 23.7%、最大回撤約 −32%｜')
+                    + x2_html(_sig, _sb, 'S&amp;P500＋NASDAQ100 選5檔', 'picks_big', '大型股版：回測年化約 24.4%、最大回撤約 −32%（指數部位同上，只差因子 5 檔）｜'))
         log('🅧 X2', '空頭' if _sig['bear'] else '多頭', 'QQQ領先' if _sig['lead'] else '擴散', f"L={_sig['L']:.2f}", _sig['picks'], _sig['picks_big'])
     except Exception as ex:  # noqa
         log('⚠️ X2 失敗：', str(ex)[:120])
+    try:   # 2026-12-30 Y方案（品質股 30 檔，每年換）
+        _yp, _yn, _yu = y_picks(pool + cands)
+        _ys = y_paper(d, _yp, (locals().get('_sig') or {}).get('px', {}), token)
+        R['yh'] = y_html(_yp, _yn, _yu, _ys)
+        log('🅨 Y方案', len(_yp), '檔／', _yu, '檔大型股')
+    except Exception as ex:  # noqa
+        log('⚠️ Y方案失敗：', str(ex)[:120])
     try:   # 2026-12-28 W 底觀察清單
         _wb = wb_scan(U.lite_factor_frame(pool + cands, K), token, d)
         _tr, _ex = wb_track(d, token, _wb[0])
