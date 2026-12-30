@@ -51,6 +51,11 @@ def one(s):
     R['earn'] = [dict(sid=s, **{k: v for k, v in x.items() if k != 'symbol'}) for x in get('/earnings', dict(symbol=fs, limit=1000)) if '_err' not in x]
     return R
 
+# 2026-12-30 額度保護：先試抓 AAPL；每批若全部 0 筆或出現額度錯誤就停止（不把這批記成已完成）
+QK = ('limit', 'quota', 'exceed', '429', 'bandwidth', 'upgrade')
+pf = get('/earnings', dict(symbol='AAPL', limit=10))
+if not pf or '_err' in pf[0]:
+    log('預檢失敗（可能額度不足）：', pf[:1]); sys.exit(2)
 CH = 200
 k0 = len(glob.glob(f'{OUT}/part_*_ids.json'))
 for i in range(0, len(todo), CH):
@@ -60,6 +65,9 @@ for i in range(0, len(todo), CH):
     with ThreadPoolExecutor(8) as ex:
         res = list(ex.map(one, batch))
     k = k0 + i // CH
+    n_all = sum(len(x[key]) for x in res for key in ('grades', 'pt', 'ghist', 'earn'))
+    if n_all == 0:
+        log('這批全部 0 筆，可能額度不足 → 停止，下次接續'); sys.exit(3)
     for key in ('grades', 'pt', 'ghist', 'earn'):
         rows = [r for x in res for r in x[key]]
         if rows:
