@@ -189,6 +189,10 @@ def build_report(cands, pool, K, mk, d):
 #   空頭（SPY 跌破 200 日線且 200 日線比 20 日前低）→ 上面配置減半，另一半放 IEF
 #   回測 2008-04～2026-11（每週模擬、TQQQ 以 3 倍 QQQ 合成）：年化約 31%，最大回撤約 −31%；逐年前推驗證 2010～2026 年化 27～34%
 X2_N, X2_SEC, X2_TGT, X2_LMAX, X2_REFRESH = 5, 2, 0.30, 3.0, 4
+# 2026-12-30 統計檢驗後加兩項（重建回測 2017–2026：年化 31.7%→33.5%、最大回撤 −37.4%→−34.7%、後半段回撤 −37%→−27%）：
+#   ① 因子 5 檔分 4 份，每份錯開一週換股（每週換其中一份 → 降低換股時點的運氣）
+#   ② 因子部位波動目標 30%：因子部位近 20 個報告日年化波動 >30% 時，按 30%÷波動 降低持股（其餘現金），比例變動 <10% 不調整
+X2_TR, X2_FVT, X2_FBAND = 4, 0.30, 0.10
 X2_PAPER = os.path.join(STATE, 'x2_paper.json')
 X2B_PAPER = os.path.join(STATE, 'x2big_paper.json')   # 2026-12-28 大型股版（S&P＋NDX）
 X2_COST = 0.001   # 每次換倉成交金額的成本（手續費＋滑價約略）
@@ -225,14 +229,16 @@ def x2_signal(mk, dff):
                 px={str(k): float(v) for k, v in zip(dff['股票'], pd.to_numeric(dff['股價'], errors='coerce')) if v == v and v > 0})
 
 
-def x2_weights(sig, fac):
-    """目標權重 dict（合計 1）"""
+def x2_weights(sig, tr, fscale=1.0):
+    """目標權重 dict；tr＝4 份因子名單（每份 1/4 資金、份內等權），fscale＝因子部位波動目標縮放"""
     w = {}
     if sig['lead']:
         w['QQQ'], w['TQQQ'] = (3 - sig['L']) / 2, (sig['L'] - 1) / 2
     else:
-        for s_ in fac:
-            w[s_] = 1 / len(fac)
+        tr = [t for t in tr if t]
+        for t in tr:
+            for s_ in t:
+                w[s_] = w.get(s_, 0) + fscale / len(tr) / len(t)
     if sig['bear']:
         w = {k: v / 2 for k, v in w.items()}
         w['IEF'] = w.get('IEF', 0) + 0.5
@@ -240,7 +246,7 @@ def x2_weights(sig, fac):
 
 
 def x2_paper(d, sig, token, path=None, key='picks'):
-    """模擬淨值（不下單）：每週第一個報告日決定目標配置 → 下一個報告日收盤成交；因子 5 檔每 4 週換一次"""
+    """模擬淨值（不下單）：每週第一個報告日決定目標配置 → 下一個報告日收盤成交；因子分 4 份、每週換其中一份"""
     import json
     path = path or X2_PAPER
     st = json.load(open(path, encoding='utf-8')) if os.path.exists(path) else \
@@ -264,6 +270,11 @@ def x2_paper(d, sig, token, path=None, key='picks'):
         elif c:
             log(f'⚠️ X2 {sym} 價格異常 {p["last"]}→{c}，沿用前一天')
     nav = st['cash'] + sum(p['val'] for p in st['pos'].values())
+    if st['hist'] and st.get('cur_state') and not st['cur_state'][1]:   # 因子部位的每日報酬（波動目標用）
+        fx = sum(st['pos'][k]['val'] for k in st['pos'] if k not in ('QQQ', 'TQQQ', 'IEF'))
+        fx0 = st.get('_fx0')
+        if fx0 and fx0 > 0:
+            st.setdefault('fr', []).append(fx / fx0 - 1); st['fr'] = st['fr'][-20:]
     if st.get('pend'):   # 2) 執行上次決定的目標配置
         tgt = st['pend']; turn = 0.0
         for sym in list(st['pos']):
@@ -278,13 +289,25 @@ def x2_paper(d, sig, token, path=None, key='picks'):
         st['cash'] = nav - sum(p['val'] for p in st['pos'].values()) - turn * X2_COST
         st['trades'] += 1; st['pend'] = None
         nav = st['cash'] + sum(p['val'] for p in st['pos'].values())
+    st['_fx0'] = sum(p['val'] for k, p in st['pos'].items() if k not in ('QQQ', 'TQQQ', 'IEF'))
     y, wn, _ = dt.date.fromisoformat(d).isocalendar()
     wk = f'{y}-W{wn:02d}'
     if wk != st.get('wk'):   # 3) 每週第一個報告日：決定下一個報告日的目標配置
-        if st['age'] % X2_REFRESH == 0 or not st.get('fac'):
-            st['fac'] = sig[key]
+        if not st.get('tr'):   # 舊狀態升級：4 份先都用目前名單，之後每週換一份
+            st['tr'] = [list(st.get('fac') or sig[key]) for _ in range(X2_TR)]
+        j = st['age'] % X2_TR
+        st['tr'][j] = list(sig[key])
+        st['fac'] = st['tr'][j]
         st['age'] += 1; st['wk'] = wk
-        st['pend'] = x2_weights(sig, st['fac'])
+        fr = st.get('fr') or []
+        if len(fr) >= 10:
+            v = float(np.std(fr) * np.sqrt(252)); want = min(1.0, X2_FVT / v) if v > 0 else 1.0
+        else:
+            v, want = float('nan'), 1.0
+        cur = st.get('fscale', 1.0)
+        st['fscale'] = want if abs(want - cur) >= X2_FBAND else cur
+        st['fvol'] = v
+        st['pend'] = x2_weights(sig, st['tr'], st['fscale'])
         st['cur'] = dict(st['pend']); st['cur_d'] = d; st['cur_state'] = [sig['bear'], sig['lead'], round(sig['L'], 2)]
     prev = st['hist'][-1][1] if st['hist'] else 100.0
     st['hist'].append([d, round(nav, 4)])
@@ -298,7 +321,7 @@ def x2_html(sig, st, title='全美股', key='picks', note=''):
     if not sig:
         return ''
     nm = {k: v for k, v in sig['names'].items() if v and v.strip() and v.strip() != k}
-    lab = lambda bear, lead: ('🔴 空頭（一半放 IEF）＋' if bear else '') + ('💻 QQQ 領先 → 指數部位' if lead else '📈 漲勢擴散 → 因子 5 檔')
+    lab = lambda bear, lead: ('🔴 空頭（一半放 IEF）＋' if bear else '') + ('💻 QQQ 領先 → 指數部位' if lead else '📈 漲勢擴散 → 因子選股（4 份×5 檔）')
     fmt = lambda w: '、'.join(f"{k}{('（' + nm[k][:14] + '）') if k in nm else ''} {v * 100:.0f}%" for k, v in sorted(w.items(), key=lambda x: -x[1]))
     st = st or {}
     cur, cs = st.get('cur'), st.get('cur_state')
@@ -309,13 +332,16 @@ def x2_html(sig, st, title='全美股', key='picks', note=''):
     h += f"今日訊號：{today}｜槓桿 {sig['L']:.2f} 倍（QQQ 近20日年化波動 {sig['vol'] * 100:.0f}%）"
     if cs and (cs[0] != sig['bear'] or cs[1] != sig['lead']):
         h += '　⚠️ 與本週配置不同，下週第一個報告日才調整'
-    fac = st.get('fac') or sig[key]
-    h += f"<br>因子 5 檔（每 4 週換，這次：{'、'.join(f'{s}' + (f'（{nm[s][:14]}）' if s in nm else '') for s in fac)}）"
+    lab_ = lambda L: '、'.join(f'{s}' + (f'（{nm[s][:14]}）' if s in nm else '') for s in L)
+    trs = st.get('tr') or [st.get('fac') or sig[key]]
+    h += '<br>因子 4 份（每週換一份，各佔因子部位 1/4）：' + '｜'.join(f"第{i + 1}份 {lab_(t)}" for i, t in enumerate(trs))
+    fv = st.get('fvol')
+    h += f"<br>因子部位波動目標 30%：近 20 日年化波動 {('%.0f%%' % (fv * 100)) if fv == fv and fv is not None else '資料不足'} → 因子持股比例 {st.get('fscale', 1.0) * 100:.0f}%（其餘現金）"
     if st.get('hist'):
         nav = st['hist'][-1][1]
         h += f"<br>📒 模擬淨值（{st['start']} 起＝100，不下單、扣約 0.1% 換倉成本）：<b>{nav:.2f}</b>（今天 {st.get('_day', 0):+.2f}%，累計 {nav - 100:+.1f}%）"
     return h + ("<br><span style='color:#888'>規則：QQQ 近60日強於 SPY → 100% QQQ＋TQQQ（槓桿＝30%÷波動，1～3 倍，TQQQ 佔 (槓桿−1)/2）；"
-                "否則 100% 因子前5（每類股≤2、每4週換、不停損）；SPY 跌破 200 日線且 200 日線下彎 → 一半放 IEF。"
+                "否則 100% 因子前5（每類股≤2、分 4 份每週換一份、因子部位波動目標 30%、不停損）；SPY 跌破 200 日線且 200 日線下彎 → 一半放 IEF。"
                 "回測 2008～2026 年化約 31%、最大回撤約 −31%（TQQQ 為合成、2017 年後偏樂觀），用模擬淨值驗證中</span></p>")
 
 
