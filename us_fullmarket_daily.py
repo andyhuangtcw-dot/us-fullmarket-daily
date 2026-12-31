@@ -193,6 +193,7 @@ X2_N, X2_SEC, X2_TGT, X2_LMAX, X2_REFRESH = 5, 2, 0.25, 2.5, 4   # 2026-12-30 �
 #   ① 因子 5 檔分 4 份，每份錯開一週換股（每週換其中一份 → 降低換股時點的運氣）
 #   ② 因子部位波動目標 30%：因子部位近 20 個報告日年化波動 >30% 時，按 30%÷波動 降低持股（其餘現金），比例變動 <10% 不調整
 X2_TR, X2_FVT, X2_FBAND = 4, 0.30, 0.10
+X2_VSPIKE = 0.35   # 2026-12-31 SPY 近 20 日年化波動超過這個值 → 也算空頭（減半放 IEF）
 X2_PAPER = os.path.join(STATE, 'x2_paper.json')
 X2B_PAPER = os.path.join(STATE, 'x2big_paper.json')   # 2026-12-28 大型股版（S&P＋NDX）
 X2_COST = 0.001   # 每次換倉成交金額的成本（手續費＋滑價約略）
@@ -219,12 +220,18 @@ def x2_signal(mk, dff):
     spy = pd.Series(mk.get('spy') or [], dtype=float)
     q = pd.Series(mk.get('qqq') or [], dtype=float)
     ma = spy.rolling(200).mean()
-    bear = bool(len(spy) > 221 and spy.iloc[-1] < ma.iloc[-1] and ma.iloc[-1] < ma.iloc[-21])
+    bear_ma = bool(len(spy) > 221 and spy.iloc[-1] < ma.iloc[-1] and ma.iloc[-1] < ma.iloc[-21])
+    # 2026-12-31 空頭濾網加「波動暴增」：SPY 近 20 日年化波動 >35% 也減半放 IEF（原想用 HMM，但每年重訓後狀態定義不穩、2027 模型抓不到 2020 崩盤；
+    #   改用透明的波動門檻，效果相同且穩定）。回測 2008-09～2026：年化 23.7→23.9%、最大回撤 −32.2→−29.2%、2020 新冠回撤 −32→−25%，觸發約 4.6% 的日子；
+    #   門檻 30～40%、看 10 或 20 日都差不多（穩健）
+    sv = float(spy.pct_change().iloc[-20:].std() * np.sqrt(252)) if len(spy) > 21 else float('nan')
+    bear_vol = bool(sv == sv and sv > X2_VSPIKE)
+    bear = bear_ma or bear_vol
     lead = bool(U.isnum(mk.get('rel60')) and mk['rel60'] > 0)
     vol = float(q.pct_change().iloc[-20:].std() * np.sqrt(252)) if len(q) > 21 else float('nan')
     L = float(min(max(X2_TGT / vol, 1.0), X2_LMAX)) if vol == vol and vol > 0 else 1.0
     pk, pb = x2_picks(dff), x2_picks(dff, big=True)
-    return dict(bear=bear, lead=lead, vol=vol, L=L, picks=[str(x) for x in pk['股票']], picks_big=[str(x) for x in pb['股票']],
+    return dict(bear=bear, bear_ma=bear_ma, bear_vol=bear_vol, spy_vol=sv, lead=lead, vol=vol, L=L, picks=[str(x) for x in pk['股票']], picks_big=[str(x) for x in pb['股票']],
                 names={**dict(zip(pk['股票'].astype(str), pk['名稱'].astype(str))), **dict(zip(pb['股票'].astype(str), pb['名稱'].astype(str)))},
                 px={str(k): float(v) for k, v in zip(dff['股票'], pd.to_numeric(dff['股價'], errors='coerce')) if v == v and v > 0})
 
@@ -326,6 +333,9 @@ def x2_html(sig, st, title='全美股', key='picks', note=''):
     st = st or {}
     cur, cs = st.get('cur'), st.get('cur_state')
     h = f"<h3>🅧 X2 方案・{title}（每週檢查）：{lab(*cs[:2]) if cs else lab(sig['bear'], sig['lead'])}</h3><p>{note}"
+    sv_ = sig.get('spy_vol')
+    h += (f"空頭濾網：200 日線 {'🔴 跌破且下彎' if sig.get('bear_ma') else '✅'}｜SPY 近20日年化波動 "
+          + (f"{sv_ * 100:.0f}% {'🔴' if sig.get('bear_vol') else '✅'}" if sv_ == sv_ and sv_ is not None else '—') + f"（>{X2_VSPIKE * 100:.0f}% 算暴增；任一亮紅燈 → 持股減半、一半放 IEF）<br>")
     if cur:
         h += f"本週配置（{st.get('cur_d')} 決定，" + ('下一個報告日收盤調整' if st.get('pend') else '已調整完成') + f"）：{fmt(cur)}<br>"
     today = lab(sig['bear'], sig['lead'])
@@ -342,8 +352,8 @@ def x2_html(sig, st, title='全美股', key='picks', note=''):
         h += f"<br>📒 模擬淨值（{st['start']} 起＝100，不下單、扣約 0.1% 換倉成本）：<b>{nav:.2f}</b>（今天 {st.get('_day', 0):+.2f}%，累計 {nav - 100:+.1f}%）"
         h += monitor_html(st.get('hist'), 'US_X2', 'X2 ')
     return h + ("<br><span style='color:#888'>規則：QQQ 近60日強於 SPY → 100% QQQ＋TQQQ（槓桿＝25%÷波動，1～2.5 倍，TQQQ 佔 (槓桿−1)/2）；"
-                "否則 100% 因子前5（每類股≤2、分 4 份每週換一份、因子部位波動目標 30%、不停損）；SPY 跌破 200 日線且 200 日線下彎 → 一半放 IEF。"
-                "回測 2008-09～2026（含息、空頭放 IEF、扣成本、週一決定週二成交）年化約 23.7%、最大回撤約 −32%；蒙地卡羅保守中位數約 17%，用模擬淨值驗證中</span></p>")
+                "否則 100% 因子前5（每類股≤2、分 4 份每週換一份、因子部位波動目標 30%、不停損）；SPY 跌破 200 日線且 200 日線下彎、或近 20 日年化波動 >35% → 一半放 IEF。"
+                "回測 2008-09～2026（含息、空頭放 IEF、扣成本、週一決定週二成交）年化約 23.9%、最大回撤約 −29%；蒙地卡羅保守中位數約 17%，用模擬淨值驗證中</span></p>")
 
 
 # ── 2026-12-31 實盤監控（統計學變點偵測）：把模擬淨值跟回測分布比對，及早發現策略失效
