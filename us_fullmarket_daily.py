@@ -340,9 +340,46 @@ def x2_html(sig, st, title='全美股', key='picks', note=''):
     if st.get('hist'):
         nav = st['hist'][-1][1]
         h += f"<br>📒 模擬淨值（{st['start']} 起＝100，不下單、扣約 0.1% 換倉成本）：<b>{nav:.2f}</b>（今天 {st.get('_day', 0):+.2f}%，累計 {nav - 100:+.1f}%）"
+        h += monitor_html(st.get('hist'), 'US_X2', 'X2 ')
     return h + ("<br><span style='color:#888'>規則：QQQ 近60日強於 SPY → 100% QQQ＋TQQQ（槓桿＝25%÷波動，1～2.5 倍，TQQQ 佔 (槓桿−1)/2）；"
                 "否則 100% 因子前5（每類股≤2、分 4 份每週換一份、因子部位波動目標 30%、不停損）；SPY 跌破 200 日線且 200 日線下彎 → 一半放 IEF。"
-                "回測 2008-09～2026（含息、空頭放 IEF、扣成本）年化約 25.6%、最大回撤約 −34%；扣回看期偏誤後預期約 20%，用模擬淨值驗證中</span></p>")
+                "回測 2008-09～2026（含息、空頭放 IEF、扣成本、週一決定週二成交）年化約 23.7%、最大回撤約 −32%；蒙地卡羅保守中位數約 17%，用模擬淨值驗證中</span></p>")
+
+
+# ── 2026-12-31 實盤監控（統計學變點偵測）：把模擬淨值跟回測分布比對，及早發現策略失效
+#   ① 各天期報酬百分位：近 20／60／120／250 個交易日報酬，低於回測（已保守每年扣幾點）的第 5 百分位 → 🟡、第 1 百分位 → 🔴
+#   ② CUSUM：每天累加「(回測日均報酬 − 今天報酬) ÷ 回測日標準差 − 0.1」，低於 0 歸零；累計 >21 → 🟡、>28 → 🔴（模擬校準：策略正常時一年誤報約 5%／1%；持續落後的早期警訊，但日報酬雜訊大、偵測力有限）
+#   出現 🔴 不代表一定失效（回測本身有 1% 機率），但連續數週 🔴 就該停下來檢查
+MON_TAB = {
+    'TW_B3': dict(mu=0.00108, sd=0.0151, h={20: (-11.5, -8.4, 1.4), 60: (-16.0, -11.2, 4.8), 120: (-12.3, -9.0, 10.6), 250: (-11.0, -2.4, 26.3)}),
+    'US_X2': dict(mu=0.0010, sd=0.0175, h={20: (-16.4, -9.8, 1.7), 60: (-19.1, -14.5, 4.2), 120: (-22.3, -14.3, 9.8), 250: (-22.9, -15.8, 21.7)}),
+    'US_Y': dict(mu=0.00074, sd=0.0116, h={20: (-12.9, -7.0, 1.5), 60: (-16.7, -9.9, 4.2), 120: (-22.2, -10.7, 7.8), 250: (-25.6, -17.3, 16.0)}),
+}
+
+
+def monitor_html(hist, key, label):
+    """hist＝[[日期, 淨值], …]；回傳一行監控結果 HTML（資料不足 20 天只顯示 CUSUM）"""
+    T = MON_TAB.get(key)
+    if not T or not hist or len(hist) < 2:
+        return ''
+    nav = [float(x[1]) for x in hist]
+    parts, worst = [], 0
+    for h, (p1, p5, p50) in T['h'].items():
+        if len(nav) <= h:
+            continue
+        r = (nav[-1] / nav[-1 - h] - 1) * 100
+        lv = 2 if r < p1 else (1 if r < p5 else 0)
+        worst = max(worst, lv)
+        parts.append(f"{h}日 {r:+.1f}%（回測中位 {p50:+.1f}%、5% 底線 {p5:+.1f}%）{'🔴' if lv == 2 else '🟡' if lv == 1 else '✅'}")
+    s = 0.0
+    for a, b in zip(nav[:-1], nav[1:]):
+        s = max(0.0, s + (T['mu'] - (b / a - 1)) / T['sd'] - 0.1)
+    lv = 2 if s > 28 else (1 if s > 21 else 0)
+    worst = max(worst, lv)
+    parts.append(f"CUSUM {s:.1f}{'🔴' if lv == 2 else '🟡' if lv == 1 else '✅'}（>21 黃、>28 紅）")
+    icon = '🔴 明顯落後回測，請檢查' if worst == 2 else ('🟡 落後回測，持續觀察' if worst == 1 else '✅ 正常')
+    return (f"<br>📡 <b>{label}實盤監控：{icon}</b>｜" + '｜'.join(parts)
+            + ("<br><span style='color:#888'>（未滿 20 個交易日，只看 CUSUM）</span>" if len(nav) <= 20 else ''))
 
 
 # ── 2026-12-30 Y方案（美股品質股 30 檔）：S&P500＋NASDAQ100 裡「毛利／總資產（GPA）百分位＋低應計百分位」綜合分數前 30 檔，
@@ -422,6 +459,7 @@ def y_html(picks, names, n_u, st):
         h += f"{st['year']} 年名單（{st.get('pick_d')} 決定，{'下一個報告日收盤買進' if st.get('pend') else '持有中'}）：{lab(st['picks'])}<br>"
         nav = st['hist'][-1][1]
         h += f"📒 模擬淨值（{st['start']} 起＝100，等權、扣約 0.1% 換倉成本）：<b>{nav:.2f}</b>（今天 {st.get('_day', 0):+.2f}%，累計 {nav - 100:+.1f}%）<br>"
+        h += monitor_html(st.get('hist'), 'US_Y', 'Y方案') + '<br>'
         if picks and set(picks) != set(st['picks']):
             h += f"<span style='color:#888'>今天若重選會換掉 {len(set(st['picks']) - set(picks))} 檔（只供參考，明年第一個報告日才換）</span><br>"
     else:
