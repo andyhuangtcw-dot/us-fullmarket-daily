@@ -159,7 +159,7 @@ def build_report(cands, pool, K, mk, d):
         _r6 = pd.to_numeric(dff['_rs6'], errors='coerce')
         _ac = pd.to_numeric(dff['_accr'], errors='coerce').clip(-100, 100) if '_accr' in dff.columns else pd.Series(np.nan, index=dff.index)
         _ok = _r6.notna()
-        _sc = ((_r6[_ok].rank(pct=True) + (-_ac[_ok]).rank(pct=True).fillna(0.5)) / 2 * 100).round(1)
+        _sc = ((X2_WM * _r6[_ok].rank(pct=True) + (1 - X2_WM) * (-_ac[_ok]).rank(pct=True).fillna(0.5)) * 100).round(1)   # 2026-12-31 同 X2：動能 80／應計 20
         _ids = dff.loc[_ok, '股票'].astype(str)
         _smap = dict(zip(_ids, _sc))
         _rmap = dict(zip(_ids, _sc.rank(ascending=False, method='min').astype(int)))
@@ -193,19 +193,20 @@ X2_N, X2_SEC, X2_TGT, X2_LMAX, X2_REFRESH = 5, 2, 0.25, 2.5, 4   # 2026-12-30 �
 #   ① 因子 5 檔分 4 份，每份錯開一週換股（每週換其中一份 → 降低換股時點的運氣）
 #   ② 因子部位波動目標 30%：因子部位近 20 個報告日年化波動 >30% 時，按 30%÷波動 降低持股（其餘現金），比例變動 <10% 不調整
 X2_TR, X2_FVT, X2_FBAND = 4, 0.30, 0.10
-X2_VSPIKE = 0.35   # 2026-12-31 SPY 近 20 日年化波動超過這個值 → 也算空頭（減半放 IEF）
+X2_VSPIKE = 0.35
+X2_WM = 0.8   # 2026-12-31 X2 因子分數＝動能百分位×0.8＋低應計百分位×0.2（Fama-MacBeth：低應計 2014 後轉弱、動能轉強；回測 23.9→24.9%、回撤不變）   # 2026-12-31 SPY 近 20 日年化波動超過這個值 → 也算空頭（減半放 IEF）
 X2_PAPER = os.path.join(STATE, 'x2_paper.json')
 X2B_PAPER = os.path.join(STATE, 'x2big_paper.json')   # 2026-12-28 大型股版（S&P＋NDX）
 X2_COST = 0.001   # 每次換倉成交金額的成本（手續費＋滑價約略）
 
 
 def x2_picks(dff, big=False):
-    """同回測：半年動能百分位＋低應計百分位 平均 → 排除追高組合 → 每類股最多 2 檔 → 前 5"""
+    """同回測：半年動能百分位×0.8＋低應計百分位×0.2（2026-12-31 起）→ 排除追高組合 → 每類股最多 2 檔 → 前 5"""
     d = dff.copy()
     r6 = pd.to_numeric(d['_rs6'], errors='coerce')
     ac = pd.to_numeric(d['_accr'], errors='coerce').clip(-100, 100) if '_accr' in d.columns else pd.Series(np.nan, index=d.index)
     d = d[r6.notna()]
-    d['_x2'] = (r6.loc[d.index].rank(pct=True) + (-ac.loc[d.index]).rank(pct=True).fillna(0.5)) / 2 * 100
+    d['_x2'] = (X2_WM * r6.loc[d.index].rank(pct=True) + (1 - X2_WM) * (-ac.loc[d.index]).rank(pct=True).fillna(0.5)) * 100
     if '_chase' in d.columns:
         d = d[~d['_chase'].fillna(False).astype(bool)]
     if big:   # 2026-12-28 大型股版：只從 S&P 500＋NASDAQ 100 選（分數仍是全市場百分位，同回測）
@@ -352,8 +353,8 @@ def x2_html(sig, st, title='全美股', key='picks', note=''):
         h += f"<br>📒 模擬淨值（{st['start']} 起＝100，不下單、扣約 0.1% 換倉成本）：<b>{nav:.2f}</b>（今天 {st.get('_day', 0):+.2f}%，累計 {nav - 100:+.1f}%）"
         h += monitor_html(st.get('hist'), 'US_X2', 'X2 ')
     return h + ("<br><span style='color:#888'>規則：QQQ 近60日強於 SPY → 100% QQQ＋TQQQ（槓桿＝25%÷波動，1～2.5 倍，TQQQ 佔 (槓桿−1)/2）；"
-                "否則 100% 因子前5（每類股≤2、分 4 份每週換一份、因子部位波動目標 30%、不停損）；SPY 跌破 200 日線且 200 日線下彎、或近 20 日年化波動 >35% → 一半放 IEF。"
-                "回測 2008-09～2026（含息、空頭放 IEF、扣成本、週一決定週二成交）年化約 23.9%、最大回撤約 −29%；蒙地卡羅保守中位數約 17%，用模擬淨值驗證中</span></p>")
+                "否則 100% 因子前5（分數＝半年動能 80%＋低應計 20%、每類股≤2、分 4 份每週換一份、因子部位波動目標 30%、不停損）；SPY 跌破 200 日線且 200 日線下彎、或近 20 日年化波動 >35% → 一半放 IEF。"
+                "回測 2008-09～2026（含息、空頭放 IEF、扣成本、週一決定週二成交）年化約 24.9%、最大回撤約 −29.5%；蒙地卡羅保守中位數約 17%，用模擬淨值驗證中</span></p>")
 
 
 # ── 2026-12-31 實盤監控（統計學變點偵測）：把模擬淨值跟回測分布比對，及早發現策略失效
