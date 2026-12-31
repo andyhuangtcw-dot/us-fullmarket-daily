@@ -364,6 +364,7 @@ def x2_html(sig, st, title='全美股', key='picks', note=''):
 MON_TAB = {
     'TW_B3': dict(mu=0.00108, sd=0.0151, h={20: (-11.5, -8.4, 1.4), 60: (-16.0, -11.2, 4.8), 120: (-12.3, -9.0, 10.6), 250: (-11.0, -2.4, 26.3)}),
     'US_X2': dict(mu=0.0010, sd=0.0175, h={20: (-16.4, -9.8, 1.7), 60: (-19.1, -14.5, 4.2), 120: (-22.3, -14.3, 9.8), 250: (-22.9, -15.8, 21.7)}),
+    'US_MIX': dict(mu=0.0007, sd=0.0140, h={20: (-14.4, -8.2, 1.9), 60: (-15.9, -11.5, 4.1), 120: (-19.9, -13.9, 7.3), 250: (-24.7, -14.8, 15.5)}),   # 2027-01-01 X2 60%＋Y 40%
     'US_Y': dict(mu=0.00074, sd=0.0116, h={20: (-12.9, -7.0, 1.5), 60: (-16.7, -9.9, 4.2), 120: (-22.2, -10.7, 7.8), 250: (-25.6, -17.3, 16.0)}),
 }
 
@@ -391,6 +392,31 @@ def monitor_html(hist, key, label):
     icon = '🔴 明顯落後回測，請檢查' if worst == 2 else ('🟡 落後回測，持續觀察' if worst == 1 else '✅ 正常')
     return (f"<br>📡 <b>{label}實盤監控：{icon}</b>｜" + '｜'.join(parts)
             + ("<br><span style='color:#888'>（未滿 20 個交易日，只看 CUSUM）</span>" if len(nav) <= 20 else ''))
+
+
+# ── 2027-01-01 美股資金配置：X2 60%＋Y方案 40%（兩者相關約 0.67）。回測 2013～2026（每月再平衡）：年化 22.3%、最大回撤 −27.3%、夏普 1.02
+#   （X2 單獨 24.4%／−29.5%／0.92）。合計模擬淨值＝兩個模擬淨值的每日報酬按 60/40 加權（等同每天再平衡，跟每月再平衡差異很小）
+US_MIX = {'X2': 0.6, 'Y': 0.4}
+
+
+def mix_html(st_x, st_y):
+    hx = {d: v for d, v in (st_x or {}).get('hist') or []}
+    hy = {d: v for d, v in (st_y or {}).get('hist') or []}
+    ds = sorted(set(hx) & set(hy))
+    h = ("<h3>🧮 美股資金配置：X2 60%＋Y方案 40%</h3><p>"
+         "實際資金照 60／40 分到兩個方案；<b>每月第一個報告日檢查一次，X2 佔比跑出 50%～70% 就調回 60／40</b>。"
+         "回測 2013～2026（每月再平衡）：年化約 22.3%、最大回撤約 −27.3%、夏普 1.02（X2 單獨 24.4%／−29.5%／0.92）——少賺約 2 點，換到夏普破 1、回撤小一點。")
+    if len(ds) >= 2:
+        nav, hist = 100.0, [[ds[0], 100.0]]
+        for a, b in zip(ds[:-1], ds[1:]):
+            nav *= 1 + US_MIX['X2'] * (hx[b] / hx[a] - 1) + US_MIX['Y'] * (hy[b] / hy[a] - 1)
+            hist.append([b, round(nav, 4)])
+        day = (hist[-1][1] / hist[-2][1] - 1) * 100
+        h += f"<br>合計模擬淨值（{ds[0]} 起＝100）：<b>{nav:.2f}</b>（今天 {day:+.2f}%，累計 {nav - 100:+.1f}%）"
+        h += monitor_html(hist, 'US_MIX', '美股合計')
+    else:
+        h += "<br><span style='color:#888'>合計模擬淨值：等 Y方案 2027 年第一個報告日建倉後開始計算</span>"
+    return h + '</p>'
 
 
 # ── 2026-12-30 Y方案（美股品質股 30 檔）：S&P500＋NASDAQ100 裡「毛利／總資產（GPA）百分位＋低應計百分位」綜合分數前 30 檔，
@@ -623,7 +649,7 @@ def html_report(R):
            'table{border-collapse:collapse;margin:6px 0 14px}td,th{border:1px solid #ccc;padding:3px 8px;font-size:13px}'
            'th{background:#f3f3f3}h3{margin:16px 0 4px}</style>')
     tb = lambda df: df.to_html(index=False, border=0, na_rep='', float_format=lambda x: f'{x:,.2f}') if df is not None and len(df) else '<p>（無）</p>'
-    return (css + R.get('x2h', '') + R.get('yh', '') + R.get('wbh', '') + f"<h2>🧭 {R['head']}</h2><p>" + '<br>'.join(R['facts']) + '</p>'
+    return (css + R.get('mixh', '') + R.get('x2h', '') + R.get('yh', '') + R.get('wbh', '') + f"<h2>🧭 {R['head']}</h2><p>" + '<br>'.join(R['facts']) + '</p>'
             + ''.join(f'<p><b>{w}</b></p>' for w in R['warns'])
             + f"<p>{R['ins_txt'].replace('**', '')}</p>"
             + '<h3>本月配置（核心：全市場前10，預設）</h3>' + tb(R['plan10'])
@@ -739,7 +765,7 @@ def main(argv=None):
         _sig = x2_signal(mk, U.lite_factor_frame(pool + cands, K))
         _st = x2_paper(d, _sig, token)
         _sb = x2_paper(d, _sig, token, X2B_PAPER, 'picks_big')
-        R['x2h'] = (x2_html(_sig, _st, '全美股選5檔', 'picks', '回測 2008-09～2026（平衡槓桿、分4份、週一決定週二成交）年化約 23.7%、最大回撤約 −32%｜')
+        R['x2h'] = (x2_html(_sig, _st, '全美股選5檔', 'picks', '回測 2008-09～2026（平衡槓桿、分4份、週一決定週二成交）年化約 24.9%、最大回撤約 −29.5%｜')
                     + x2_html(_sig, _sb, 'S&amp;P500＋NASDAQ100 選5檔', 'picks_big', '大型股版：回測年化約 24.4%、最大回撤約 −32%（指數部位同上，只差因子 5 檔）｜'))
         log('🅧 X2', '空頭' if _sig['bear'] else '多頭', 'QQQ領先' if _sig['lead'] else '擴散', f"L={_sig['L']:.2f}", _sig['picks'], _sig['picks_big'])
     except Exception as ex:  # noqa
@@ -748,6 +774,7 @@ def main(argv=None):
         _yp, _yn, _yu = y_picks(pool + cands)
         _ys = y_paper(d, _yp, (locals().get('_sig') or {}).get('px', {}), token)
         R['yh'] = y_html(_yp, _yn, _yu, _ys)
+        R['mixh'] = mix_html(locals().get('_st'), _ys)   # 2027-01-01
         log('🅨 Y方案', len(_yp), '檔／', _yu, '檔大型股')
     except Exception as ex:  # noqa
         log('⚠️ Y方案失敗：', str(ex)[:120])
