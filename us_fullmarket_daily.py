@@ -576,7 +576,8 @@ WB_CAP = 60
 
 
 def wb_track(d, token, new):
-    """W 底持倉追蹤：新訊號加入；每天依收盤判斷 停利（≥等幅目標）／到期（滿 60 個交易日）"""
+    """W 底持倉追蹤：新訊號加入；滿 60 個交易日收盤出場（2027-01-01 起不再用等幅目標停利：
+    回測 2008～2026 含下市股，目標停利每筆平均 +3.4%、一律抱 60 天 +5.5%——目標停利會砍掉贏家）"""
     import json
     tr = json.load(open(WB_TRADES, encoding='utf-8')) if os.path.exists(WB_TRADES) else []
     seen = {(t['date'], t['stock']) for t in tr}
@@ -598,9 +599,7 @@ def wb_track(d, token, new):
         if not (0.4 < c / t['last'] < 1.6):   # 價格異常（分割等）→ 標記請人工確認
             t['note'] = f'{d} 價格異常 {t["last"]}→{c}，請人工確認'; continue
         t['days'] += 1; t['last'] = c; t['last_d'] = d
-        if c >= t['tgt']:
-            t.update(status='停利', exit_d=d, ret=round((c / t['entry'] - 1) * 100, 2)); exits.append(t)
-        elif t['days'] >= WB_CAP:
+        if t['days'] >= WB_CAP:
             t.update(status='到期', exit_d=d, ret=round((c / t['entry'] - 1) * 100, 2)); exits.append(t)
     with open(WB_TRADES, 'w', encoding='utf-8') as f:
         json.dump(tr, f, ensure_ascii=False, indent=0)
@@ -617,8 +616,8 @@ def wb_track_html(tr, exits, d):
             f"報酬 {t['ret']:+.1f}%，持有 {t['days']} 天" for t in exits) + "</p>"
     op = [t for t in tr if t['status'] == '持有']
     if op:
-        h += ("<p><b>W 底持倉追蹤（模擬，不下單）</b></p><table><tr><th>股票</th><th>進場日</th><th>進場價</th><th>今收</th><th>報酬</th><th>半幅目標</th>"
-              "<th>等幅目標</th><th>距目標</th><th>已持有／60天</th></tr>" + ''.join(
+        h += ("<p><b>W 底持倉追蹤（模擬，不下單）</b></p><table><tr><th>股票</th><th>進場日</th><th>進場價</th><th>今收</th><th>報酬</th><th>半幅目標（參考）</th>"
+              "<th>等幅目標（參考）</th><th>距目標</th><th>已持有／60天</th></tr>" + ''.join(
                   f"<tr><td>{'⭐B ' if t['B'] else ''}{t['stock']}</td><td>{t['date']}</td><td>{t['entry']:.2f}</td><td>{t['last']:.2f}</td>"
                   f"<td>{(t['last'] / t['entry'] - 1) * 100:+.1f}%</td><td>{t['tgt5']:.2f}{' ✅' if t['last'] >= t['tgt5'] else ''}</td><td><b>{t['tgt']:.2f}</b></td>"
                   f"<td>{(t['tgt'] / t['last'] - 1) * 100:+.1f}%</td><td>{t['days']}{' ⚠️' + t['note'] if t.get('note') else ''}</td></tr>" for t in op) + "</table>")
@@ -640,8 +639,9 @@ def wb_html(res):
     rows = ''.join(f"<tr><td>{'⭐B ' if o['B'] else ''}{o['stock']}</td><td>{o['name']}</td><td>{o['fp']:.1f}</td><td>{o['close']:.2f}</td>"
                    f"<td>{o['neck']:.2f}</td><td>{o['tgt5']:.2f}</td><td><b>{o['tgt']:.2f}</b></td><td>{o['low']:.2f}</td><td>{'、'.join(o['plus']).replace('<', '&lt;') or '－'}</td></tr>" for o in out)
     return (h + "<table><tr><th>股票</th><th>名稱</th><th>因子百分位</th><th>收盤</th><th>頸線</th><th>半幅目標</th><th>等幅目標</th><th>兩底低點</th><th>加分項</th></tr>"
-            + rows + "</table><p style='color:#888'>規則：今天收盤買進；漲到等幅目標（頸線＋底部深度）賣出，最多持有 60 天，不設停損（回測加停損反而變差）。"
-              "⭐B＝第二底較低且兩底間隔 &lt;20 天，回測勝率約 77～88%。只是觀察清單，不納入模擬淨值。回測：因子前 5% 每筆平均 +5%、勝率約 70%、比 SPY 多 1～3%（樣本少）</p>")
+            + rows + "</table><p style='color:#888'>規則（2027-01-01 起）：今天收盤買進，<b>一律持有 60 個交易日</b>再賣；不設停損、也不用等幅目標停利（目標價只供參考）。"
+              "2027-01-01 重新回測 2008～2026（含下市股）：抱 60 天每筆平均 +5.5%、勝率約 58%；等幅目標停利只有 +3.4%；加停損或跌破月線／季線出場都更差。"
+              "⭐B＝第二底較低且兩底間隔 &lt;20 天（每筆 +3.8%，跟全部差不多）。<b>只是觀察清單，不建議投入資金</b>：訊號少、資金平均一半閒置，當成方案年化約 8～14%，低於 X2。</p>")
 
 
 def html_report(R):
