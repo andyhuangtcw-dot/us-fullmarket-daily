@@ -78,10 +78,10 @@ def market_inputs(token):
     except Exception as ex:  # noqa
         log('QQQ 抓取失敗', ex)
     smh = {}
-    try:   # 2027-01-02 美股配置 X2 80%＋SMH 20%：SMH 收盤價
-        smh = {str(x['date'])[:10]: x['close'] for x in U.fetch_price('SMH', token, 130)}
+    try:   # 2027-01-02 美股配置 X2 80%＋QQQ 20%（原 SMH）：搭配 ETF 收盤價
+        smh = {str(x['date'])[:10]: x['close'] for x in U.fetch_price(MIX_ETF, token, 130)}
     except Exception as ex:  # noqa
-        log('SMH 抓取失敗', ex)
+        log(f'{MIX_ETF} 抓取失敗', ex)
     return dict(tv=tv, reg=reg, reginfo=reginfo, rel60=rel60, last=str(dates[-1])[:10], spy=closes, qqq=qcl, smh=smh)
 
 
@@ -372,8 +372,8 @@ def x2_html(sig, st, title='全美股', key='picks', note=''):
 #   出現 🔴 不代表一定失效（回測本身有 1% 機率），但連續數週 🔴 就該停下來檢查
 MON_TAB = {
     'TW_B3': dict(mu=0.00108, sd=0.0151, h={20: (-11.5, -8.4, 1.4), 60: (-16.0, -11.2, 4.8), 120: (-12.3, -9.0, 10.6), 250: (-11.0, -2.4, 26.3)}),
-    'US_X2': dict(mu=0.00096, sd=0.0181, h={20: (-16.1, -9.8, 2.0), 60: (-20.3, -14.4, 4.7), 120: (-23.9, -16.6, 10.5), 250: (-27.8, -16.7, 21.7)}),   # 2027-01-02 因子3檔、6-1動能
-    'US_MIX': dict(mu=0.00092, sd=0.0174, h={20: (-15.7, -9.4, 2.1), 60: (-19.8, -13.7, 4.9), 120: (-24.0, -15.1, 10.5), 250: (-28.2, -16.3, 21.7)}),   # 2027-01-02 X2(3檔) 80%＋SMH 20%
+    'US_X2': dict(mu=0.00099, sd=0.0181, h={20: (-16.3, -9.7, 2.2), 60: (-20.3, -13.6, 5.1), 120: (-23.5, -14.8, 11.0), 250: (-28.5, -16.2, 23.1)}),   # 2027-01-02 因子3檔、6-1動能、離50線>15%不買
+    'US_MIX': dict(mu=0.00089, sd=0.0166, h={20: (-14.9, -9.2, 2.0), 60: (-17.9, -13.6, 4.8), 120: (-22.3, -14.8, 9.8), 250: (-25.8, -14.5, 20.7)}),   # 2027-01-02 X2(3檔、離50線>15%不買) 80%＋QQQ 20%
     'US_Y': dict(mu=0.00074, sd=0.0116, h={20: (-12.9, -7.0, 1.5), 60: (-16.7, -9.9, 4.2), 120: (-22.2, -10.7, 7.8), 250: (-25.6, -17.3, 16.0)}),
 }
 
@@ -405,8 +405,9 @@ def monitor_html(hist, key, label):
 
 # ── 2027-01-01 美股資金配置：X2 60%＋Y方案 40%（兩者相關約 0.67）。回測 2013～2026（每月再平衡）：年化 22.3%、最大回撤 −27.3%、夏普 1.02
 #   （X2 單獨 24.4%／−29.5%／0.92）。合計模擬淨值＝兩個模擬淨值的每日報酬按 60/40 加權（等同每天再平衡，跟每月再平衡差異很小）
-US_MIX = {'X2': 0.8, 'SMH': 0.2}   # 2027-01-02 改 X2 80%＋SMH 20%（Y方案修正存活者偏誤後年化只剩約 10～11%，改為只觀察）
-SMH_HIST = os.path.join(STATE, 'smh_hist.json')
+MIX_ETF = 'QQQ'   # 2027-01-02 晚：X2 加「離50日線>15%不買」後 SMH 已無加分（夏普同 1.05、年化 −1pp），改搭 QQQ：回撤 −29.6→−26.8%、年化 29.5→27.2%
+US_MIX = {'X2': 0.8, MIX_ETF: 0.2}   # Y方案修正存活者偏誤後年化只剩約 10～11%，改為只觀察
+SMH_HIST = os.path.join(STATE, 'qqq_hist.json')
 PICK_TRACK = os.path.join(STATE, 'pick_track.json')   # 2027-01-02 每日名單事後追蹤
 TRACK_H = (5, 10, 20)
 
@@ -468,7 +469,7 @@ def track_html(st, bench='SPY'):
 
 
 def mix_html(st_x, smh_new):
-    """2027-01-02 美股資金配置：X2 80%＋SMH 20%。合計模擬淨值＝X2 模擬淨值與 SMH 每日報酬按 80/20 加權（SMH 收盤價存 state/smh_hist.json）"""
+    """2027-01-02 美股資金配置：X2 80%＋QQQ 20%。合計模擬淨值＝X2 模擬淨值與 QQQ 每日報酬按 80/20 加權（QQQ 收盤價存 state/qqq_hist.json）"""
     import json
     hs = json.load(open(SMH_HIST, encoding='utf-8')) if os.path.exists(SMH_HIST) else {}
     hs.update({k: v for k, v in (smh_new or {}).items() if v})
@@ -477,15 +478,15 @@ def mix_html(st_x, smh_new):
         json.dump(hs, f, separators=(',', ':'))
     hx = {d: v for d, v in (st_x or {}).get('hist') or []}
     ds = sorted(set(hx) & set(hs))
-    h = ("<h3>🧮 美股資金配置：X2 80%＋SMH 20%</h3><p>"
-         "實際資金 80% 照 X2、20% 買半導體 ETF SMH 長抱；<b>每月第一個報告日檢查一次，X2 佔比跑出 70%～90% 就調回 80／20</b>。"
-         "回測 2008-09～2026（每月再平衡、X2 因子3檔、6-1 個月動能）：年化約 28.5%、最大回撤約 −29.1%、夏普 1.05（X2 單獨 29.5%／−29.6%／1.05；離50日線>15% 不買）。"
-         "<span style='color:#888'>SMH 的好成績有一部分是 2010 年後半導體黃金期（2000～2002 曾跌 83%），台積電＋NVIDIA 約佔三分之一；台股 B方案也常持有半導體，要留意重複曝險。"
+    h = ("<h3>🧮 美股資金配置：X2 80%＋QQQ 20%</h3><p>"
+         "實際資金 80% 照 X2、20% 買 QQQ 長抱（不加槓桿）；<b>每月第一個報告日檢查一次，X2 佔比跑出 70%～90% 就調回 80／20</b>。"
+         "回測 2008-09～2026（每月再平衡、X2 因子3檔、6-1 個月動能、離50日線>15% 不買）：年化約 27.2%、最大回撤約 −26.8%、夏普 1.05（X2 單獨 29.5%／−29.6%／1.05；QQQ 16.8%／−43.8%）。"
+         "<span style='color:#888'>2027-01-02 由 SMH 改 QQQ：X2 不追高後 SMH 已無加分，QQQ 回撤較小。"
          "Y方案修正存活者偏誤後年化只剩約 10～11%（低於 SPY），改為只觀察、不投入資金。</span>")
     if len(ds) >= 2:
         nav, hist = 100.0, [[ds[0], 100.0]]
         for a_, b_ in zip(ds[:-1], ds[1:]):
-            nav *= 1 + US_MIX['X2'] * (hx[b_] / hx[a_] - 1) + US_MIX['SMH'] * (hs[b_] / hs[a_] - 1)
+            nav *= 1 + US_MIX['X2'] * (hx[b_] / hx[a_] - 1) + US_MIX[MIX_ETF] * (hs[b_] / hs[a_] - 1)
             hist.append([b_, round(nav, 4)])
         day = (hist[-1][1] / hist[-2][1] - 1) * 100
         h += f"<br>合計模擬淨值（{ds[0]} 起＝100）：<b>{nav:.2f}</b>（今天 {day:+.2f}%，累計 {nav - 100:+.1f}%）"
@@ -851,7 +852,7 @@ def main(argv=None):
         _yp, _yn, _yu = y_picks(pool + cands)
         _ys = y_paper(d, _yp, (locals().get('_sig') or {}).get('px', {}), token)
         R['yh'] = y_html(_yp, _yn, _yu, _ys)
-        R['mixh'] = mix_html(locals().get('_st'), mk.get('smh'))   # 2027-01-02 X2 80%＋SMH 20%
+        R['mixh'] = mix_html(locals().get('_st'), mk.get('smh'))   # 2027-01-02 X2 80%＋QQQ 20%（原 SMH）
         log('🅨 Y方案', len(_yp), '檔／', _yu, '檔大型股')
     except Exception as ex:  # noqa
         log('⚠️ Y方案失敗：', str(ex)[:120])
