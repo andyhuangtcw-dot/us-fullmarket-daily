@@ -2885,7 +2885,11 @@ def sector_mom(sb, bm, ds):
 def mid_momentum(b, e, bm):
     """中期動能（扣掉最近1個月，避開短線反轉）：12-1月＝第e-252到e-21根的漲幅、6-1月＝e-126到e-21；
     rs＝扣掉同期間大盤(SPY)漲幅（百分點）"""
-    out = dict(rs12_1=None, rs6_1=None)
+    out = dict(rs12_1=None, rs6_1=None, ma50Dist=None)
+    if e >= 49:   # 2027-01-02 離 50 日線%（X2 排除 >15% 的追高股）
+        _c = [x for x in b.close[e - 49:e + 1] if x]
+        if len(_c) >= 40 and b.close[e]:
+            out['ma50Dist'] = (b.close[e] / (sum(_c) / len(_c)) - 1) * 100
     for fld, far in (('rs12_1', 252), ('rs6_1', 126)):
         if e < far or not b.close[e - far]:
             continue
@@ -6394,7 +6398,7 @@ def render_opt_direction(st, ss, K):
 
 
 def opt_factor_plan(files, topn, rb, years, notes=None):
-    """2026-12-03 從上傳的美股回測檔算因子排名（半年動能＋低應計，各取百分位平均；排除追高組合不做）→ {股票: {換股日: 排名}}
+    """2026-12-03 從上傳的美股回測檔算因子排名（半年動能 80%＋低應計 20% 的百分位加權；排除追高組合不做）→ {股票: {換股日: 排名}}
     2026-12-03d：檔案缺欄位不再當掉 —— 沒有 rs6_1 的檔案略過；沒有 accr（回測沒勾 💎 財報品質）就只用半年動能，並在 notes 記錄"""
     notes = notes if notes is not None else []
     L = []
@@ -6423,7 +6427,7 @@ def opt_factor_plan(files, topn, rb, years, notes=None):
     B = B[B.evalDate.isin(ds)].copy()
     p_rs = B.groupby('evalDate').rs6_1.rank(pct=True)
     p_ac = (-B.accr).groupby(B.evalDate).rank(pct=True)
-    B['f'] = np.where(p_ac.notna(), (p_rs + p_ac) / 2, p_rs)
+    B['f'] = np.where(p_ac.notna(), FACTOR_WM * p_rs + (1 - FACTOR_WM) * p_ac, p_rs)
     B['r'] = B.groupby('evalDate').f.rank(ascending=False, method='first')
     B = B[B.r <= topn]
     plan = {}
@@ -7243,6 +7247,8 @@ def mark_star(main, k=STAR_N):
 
 
 FACTOR_N = 20
+FACTOR_WM = 0.8   # 2026-12-31 因子分數＝半年動能百分位×0.8＋低應計百分位×0.2（原各半）。Fama-MacBeth：低應計 2014 後轉弱、動能轉強；
+#   月換 20 檔回測 2008-09～2026：年化 15.7→16.7%、最大回撤 −38.5→−34.2%，前後兩段都較好；X2 前 5 檔 23.9→24.9%、回撤不變
 FACTOR_F_MIN = 6   # 2026-11-22 只從 F 分數≥6 的股票選；大盤「急跌」或「V型反彈」時暫停（見 market_regime）
 FACTOR_RS6_CAP = 150   # 2026-12-18 排除「半年動能（6-1月勝大盤）>150pp」的過熱股、往下遞補：十年回測 前10 36.1→37.8%（回撤 −35.5→−33.4%）、前5 39.0→41.8%、前3 47.7→51.3%，Sharpe 都 +0.1；2022–26 改善最多（前10 20.6→25.7%），成本 0.3% 仍成立。漲>200pp 的股票之後20日超額幾乎每年都是負的（WOLF、QMCO 這類）
 FACTOR_SEC_CAP = 5   # 2026-11-22 同類股（FMP sector）最多5檔：十年回測 28.2→28.5%、43.4→44.6%、23.2→24.4%，回撤持平或略淺；2026/10～11 軟體股崩跌時回撤少約2pp   # 2026-11-20 美股每月因子選股：檔數
@@ -7341,7 +7347,7 @@ def factor_holding_check(df, ids):
     r6 = pd.to_numeric(d['_rs6'], errors='coerce')
     ac = pd.to_numeric(d['_accr'], errors='coerce').clip(-100, 100) if '_accr' in d.columns else pd.Series(np.nan, index=d.index)
     d = d[r6.notna()]
-    sc = (r6.loc[d.index].rank(pct=True) + (-ac.loc[d.index]).rank(pct=True).fillna(0.5)) / 2
+    sc = FACTOR_WM * r6.loc[d.index].rank(pct=True) + (1 - FACTOR_WM) * (-ac.loc[d.index]).rank(pct=True).fillna(0.5)
     pct = sc.rank(pct=True)
     oh = factor_overheat(df)
     want = [x.strip().upper() for x in ids if x.strip()]
@@ -7714,7 +7720,7 @@ FACTOR_UNIVS = ('全市場（現行）', '全市場・排除⚠️高風險', 'S
 
 def factor_picks(df, n=FACTOR_N, regime='正常', excl_weak=FACTOR_WEAK_EXCL, univ=FACTOR_UNIVS[0]):
     """2026-11-20 美股每月因子選股（台股 B方案那種追短線強勢在美股無效，改用中期動能＋財報品質）：
-    分數＝「半年動能（6-1月勝大盤）」百分位 與「應計比率低（獲利來自現金）」百分位 的平均，取前 n 檔、等比、每月換一次。
+    分數＝「半年動能（6-1月勝大盤）」百分位×0.8 ＋「應計比率低（獲利來自現金）」百分位×0.2（2026-12-31 前為各半），取前 n 檔、等比、每月換一次。
     兩段樣本外驗證（規則先在 2017–19 找到、再拿 2022–26 驗證，沒改參數）：20檔 年化 29.6%／22.3%（同股票池等權 14.1%／11.2%），
     最大回撤 −21%／−37%；10檔回撤太深（−43%）、45檔報酬較低；加 ROE 或「只買有命中」都變差；但排除 S2／W42／S7 三組追高組合，兩段回撤都變小、報酬不變（見 FACTOR_CHASE_COMBOS）。
     🔻動能回檔＝中期強勢（12-1月勝大盤≥20%）且（近5日跌≥8% 或 布林位置≤20%）：之後60日超額兩段約 +2～+6%，換股時可優先買，但不單獨當選股條件。
@@ -7730,7 +7736,7 @@ def factor_picks(df, n=FACTOR_N, regime='正常', excl_weak=FACTOR_WEAK_EXCL, un
     n_ac = int(ac.loc[d.index].notna().sum())
     z6 = r6.loc[d.index].rank(pct=True)
     za = (-ac.loc[d.index]).rank(pct=True).fillna(0.5)
-    d['因子分數'] = ((z6 + za) / 2 * 100).round(1)
+    d['因子分數'] = ((FACTOR_WM * z6 + (1 - FACTOR_WM) * za) * 100).round(1)
     d['半年動能(勝大盤pp)'] = r6.loc[d.index].round(1)
     d['應計比率%'] = ac.loc[d.index].round(1)
     r12 = pd.to_numeric(d.get('_rs12'), errors='coerce')
@@ -7966,7 +7972,7 @@ def summary_frame(results, extras_flags, K, live=None):
         rec['_sec'] = r.get('sector') or (_ind_load().get(r['stockId']) or ['', ''])[0] or ''   # 2026-11-22 同類股上限用
         rec['_fs'] = _rw.get('fscore') if isnum(_rw.get('fscore')) else None   # 2026-11-22 F 分數（只標記）
         rec['_fsp'] = _rw.get('fscorePrev') if isnum(_rw.get('fscorePrev')) else None
-        for _k, _f in (('_rs6', 'rs6_1'), ('_rs12', 'rs12_1'), ('_accr', 'accr'), ('_drop5', 'drop5'), ('_bbpos', 'bbPos'), ('_hi52', 'high52Dist')):   # 2026-11-20 每月因子選股
+        for _k, _f in (('_rs6', 'rs6_1'), ('_ma50d', 'ma50Dist'), ('_rs12', 'rs12_1'), ('_accr', 'accr'), ('_drop5', 'drop5'), ('_bbpos', 'bbPos'), ('_hi52', 'high52Dist')):   # 2026-11-20 每月因子選股
             rec[_k] = _rw.get(_f) if isnum(_rw.get(_f)) else None
         # 2026-11-06：再排除「中期弱勢（12-1月輸大盤≥20%）」— V／Y／Q 三樣本疊在 S／W 上超額≈0，排除後組合年化 18.7→24.7%、23.9→26.4%、29.6→31.2%，回撤也都變小
         rec['_warn'] = bool((_gy is not None and _gy <= -2) or (isnum(_rw.get('max1d20')) and _rw['max1d20'] < 3)
@@ -8462,7 +8468,7 @@ def lite_factor_frame(pool, K):
         g = lambda f: rw.get(f) if isnum(rw.get(f)) else None
         sec = ex.get('ind') or p.get('industry') or (_ind_load().get(p['stockId']) or ['', ''])[0] or ''
         recs.append({'類股': sec, '股票': p['stockId'], '名稱': (p.get('name') or '') + top30_tags(rw), '股價': ex.get('px'),
-                     '_rs6': g('rs6_1'), '_rs12': g('rs12_1'), '_accr': g('accr'), '_drop5': g('drop5'), '_bbpos': g('bbPos'), '_hi52': g('high52Dist'), '_max1d': g('max1d20'), '_rs20': g('relStrength20'), '_fcfy': g('fcfYld'), '_gap3': g('gapUp3'),
+                     '_rs6': g('rs6_1'), '_ma50d': g('ma50Dist'), '_rs12': g('rs12_1'), '_accr': g('accr'), '_drop5': g('drop5'), '_bbpos': g('bbPos'), '_hi52': g('high52Dist'), '_max1d': g('max1d20'), '_rs20': g('relStrength20'), '_fcfy': g('fcfYld'), '_gap3': g('gapUp3'),
                      '🎯回檔飆股': (lambda _a, _b: '🎯🎯' if bool(_b.iloc[0]) else ('🎯' if bool(_a.iloc[0]) else ''))(*pullback_moon_raw(lambda f: pd.Series([rw.get(f) if isnum(rw.get(f)) else (vx if f == 'vix' else np.nan)], dtype=float))),
                      '_vol': g('ivol60'), '_beta': g('beta60'), '_vix': g('vix') if g('vix') is not None else vx,
                      '_fs': g('fscore'), '_fsp': g('fscorePrev'), '_chase': bool(matched_combos(rw, FACTOR_CHASE_COMBOS)),
@@ -9139,7 +9145,7 @@ def parse_stocks(txt):
     return [s.strip().upper() for s in re.split(r'[\n,，、\s]+', txt or '') if s.strip()]
 
 
-APP_VERSION = '2026-12-18 因子選股排除半年動能過熱（勝大盤>150pp）、往下遞補'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
+APP_VERSION = '2027-01-02 新增離50日線欄位（X2 排除>15%）'   # 部署後看側欄這行，確認 Streamlit 跑的是新版
 
 CSS = """
 <style>
