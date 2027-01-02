@@ -77,7 +77,12 @@ def market_inputs(token):
             rel60 = ((qc[-1] / qc[-61]) / (closes[-1] / closes[-61]) - 1) * 100
     except Exception as ex:  # noqa
         log('QQQ 抓取失敗', ex)
-    return dict(tv=tv, reg=reg, reginfo=reginfo, rel60=rel60, last=str(dates[-1])[:10], spy=closes, qqq=qcl)
+    smh = {}
+    try:   # 2027-01-02 美股配置 X2 80%＋SMH 20%：SMH 收盤價
+        smh = {str(x['date'])[:10]: x['close'] for x in U.fetch_price('SMH', token, 130)}
+    except Exception as ex:  # noqa
+        log('SMH 抓取失敗', ex)
+    return dict(tv=tv, reg=reg, reginfo=reginfo, rel60=rel60, last=str(dates[-1])[:10], spy=closes, qqq=qcl, smh=smh)
 
 
 def analyze(token, d, max_min, chunk):
@@ -364,7 +369,7 @@ def x2_html(sig, st, title='全美股', key='picks', note=''):
 MON_TAB = {
     'TW_B3': dict(mu=0.00108, sd=0.0151, h={20: (-11.5, -8.4, 1.4), 60: (-16.0, -11.2, 4.8), 120: (-12.3, -9.0, 10.6), 250: (-11.0, -2.4, 26.3)}),
     'US_X2': dict(mu=0.0010, sd=0.0175, h={20: (-16.4, -9.8, 1.7), 60: (-19.1, -14.5, 4.2), 120: (-22.3, -14.3, 9.8), 250: (-22.9, -15.8, 21.7)}),
-    'US_MIX': dict(mu=0.0007, sd=0.0140, h={20: (-14.4, -8.2, 1.9), 60: (-15.9, -11.5, 4.1), 120: (-19.9, -13.9, 7.3), 250: (-24.7, -14.8, 15.5)}),   # 2027-01-01 X2 60%＋Y 40%
+    'US_MIX': dict(mu=0.0008, sd=0.0170, h={20: (-15.7, -9.6, 1.9), 60: (-19.4, -15.1, 4.2), 120: (-25.4, -16.3, 8.9), 250: (-29.4, -16.8, 18.2)}),   # 2027-01-02 X2 80%＋SMH 20%
     'US_Y': dict(mu=0.00074, sd=0.0116, h={20: (-12.9, -7.0, 1.5), 60: (-16.7, -9.9, 4.2), 120: (-22.2, -10.7, 7.8), 250: (-25.6, -17.3, 16.0)}),
 }
 
@@ -396,7 +401,8 @@ def monitor_html(hist, key, label):
 
 # ── 2027-01-01 美股資金配置：X2 60%＋Y方案 40%（兩者相關約 0.67）。回測 2013～2026（每月再平衡）：年化 22.3%、最大回撤 −27.3%、夏普 1.02
 #   （X2 單獨 24.4%／−29.5%／0.92）。合計模擬淨值＝兩個模擬淨值的每日報酬按 60/40 加權（等同每天再平衡，跟每月再平衡差異很小）
-US_MIX = {'X2': 0.6, 'Y': 0.4}
+US_MIX = {'X2': 0.8, 'SMH': 0.2}   # 2027-01-02 改 X2 80%＋SMH 20%（Y方案修正存活者偏誤後年化只剩約 10～11%，改為只觀察）
+SMH_HIST = os.path.join(STATE, 'smh_hist.json')
 PICK_TRACK = os.path.join(STATE, 'pick_track.json')   # 2027-01-02 每日名單事後追蹤
 TRACK_H = (5, 10, 20)
 
@@ -457,27 +463,36 @@ def track_html(st, bench='SPY'):
             "<table border=1 cellspacing=0 cellpadding=3><tr><th>方案</th><th>樣本</th><th>5日</th><th>10日</th><th>20日</th></tr>" + ''.join(rows) + '</table>')
 
 
-def mix_html(st_x, st_y):
+def mix_html(st_x, smh_new):
+    """2027-01-02 美股資金配置：X2 80%＋SMH 20%。合計模擬淨值＝X2 模擬淨值與 SMH 每日報酬按 80/20 加權（SMH 收盤價存 state/smh_hist.json）"""
+    import json
+    hs = json.load(open(SMH_HIST, encoding='utf-8')) if os.path.exists(SMH_HIST) else {}
+    hs.update({k: v for k, v in (smh_new or {}).items() if v})
+    hs = {k: hs[k] for k in sorted(hs)[-800:]}
+    with open(SMH_HIST, 'w', encoding='utf-8') as f:
+        json.dump(hs, f, separators=(',', ':'))
     hx = {d: v for d, v in (st_x or {}).get('hist') or []}
-    hy = {d: v for d, v in (st_y or {}).get('hist') or []}
-    ds = sorted(set(hx) & set(hy))
-    h = ("<h3>🧮 美股資金配置：X2 60%＋Y方案 40%</h3><p>"
-         "實際資金照 60／40 分到兩個方案；<b>每月第一個報告日檢查一次，X2 佔比跑出 50%～70% 就調回 60／40</b>。"
-         "回測 2013～2026（每月再平衡）：年化約 22.3%、最大回撤約 −27.3%、夏普 1.02（X2 單獨 24.4%／−29.5%／0.92）——少賺約 2 點，換到夏普破 1、回撤小一點。")
+    ds = sorted(set(hx) & set(hs))
+    h = ("<h3>🧮 美股資金配置：X2 80%＋SMH 20%</h3><p>"
+         "實際資金 80% 照 X2、20% 買半導體 ETF SMH 長抱；<b>每月第一個報告日檢查一次，X2 佔比跑出 70%～90% 就調回 80／20</b>。"
+         "回測 2008-09～2026（每月再平衡、X2 用 6-1 個月動能）：年化約 24.5%、最大回撤約 −30.4%、夏普 0.95（X2 單獨 24.5%／−30.9%／0.93）。"
+         "<span style='color:#888'>SMH 的好成績有一部分是 2010 年後半導體黃金期（2000～2002 曾跌 83%），台積電＋NVIDIA 約佔三分之一；台股 B方案也常持有半導體，要留意重複曝險。"
+         "Y方案修正存活者偏誤後年化只剩約 10～11%（低於 SPY），改為只觀察、不投入資金。</span>")
     if len(ds) >= 2:
         nav, hist = 100.0, [[ds[0], 100.0]]
-        for a, b in zip(ds[:-1], ds[1:]):
-            nav *= 1 + US_MIX['X2'] * (hx[b] / hx[a] - 1) + US_MIX['Y'] * (hy[b] / hy[a] - 1)
-            hist.append([b, round(nav, 4)])
+        for a_, b_ in zip(ds[:-1], ds[1:]):
+            nav *= 1 + US_MIX['X2'] * (hx[b_] / hx[a_] - 1) + US_MIX['SMH'] * (hs[b_] / hs[a_] - 1)
+            hist.append([b_, round(nav, 4)])
         day = (hist[-1][1] / hist[-2][1] - 1) * 100
         h += f"<br>合計模擬淨值（{ds[0]} 起＝100）：<b>{nav:.2f}</b>（今天 {day:+.2f}%，累計 {nav - 100:+.1f}%）"
         h += monitor_html(hist, 'US_MIX', '美股合計')
     else:
-        h += "<br><span style='color:#888'>合計模擬淨值：等 Y方案 2027 年第一個報告日建倉後開始計算</span>"
+        h += "<br><span style='color:#888'>合計模擬淨值：累積兩天以上資料後開始計算</span>"
     return h + '</p>'
 
 
 # ── 2026-12-30 Y方案（美股品質股 30 檔）：S&P500＋NASDAQ100 裡「毛利／總資產（GPA）百分位＋低應計百分位」綜合分數前 30 檔，
+#   2027-01-02：改用「當時市值前 300～500 大＋獲利為正」修正存活者偏誤後，年化只剩約 9.7～11.2%（低於 SPY 14.3%）→ 只觀察、不投入資金
 #   等權、每年第一個報告日換一次（下一個報告日收盤成交）、不停損。回測 2013～2026：年化約 18.3%、最大回撤約 −31.8%（SPY 14.3%／−33.7%，QQQ 18.9%／−35.1%），
 #   名單用目前成分股（有存活者偏誤，實際可能低 1～2 點）。跟 X2 相關係數約 0.7，定位是「低維護的長期核心持股」
 Y_N, Y_PAPER, Y_COST = 30, os.path.join(STATE, 'y_paper.json'), 0.001
@@ -560,8 +575,8 @@ def y_html(picks, names, n_u, st):
     else:
         h += f"2027 年第一個報告日開始；今天的參考名單（{n_u} 檔大型股中排名）：{lab(picks)}<br>"
     return h + ("<span style='color:#888'>規則：S&amp;P500＋NASDAQ100 成分股，依「毛利／總資產（GPA）」百分位＋「低應計比率」百分位的綜合分數取前 30 檔，等權、每年第一個報告日換一次、不停損。"
-                "回測 2013～2026 年化約 18.3%、最大回撤約 −31.8%（SPY 14.3%／−33.7%，QQQ 18.9%／−35.1%）；用目前成分股回測有存活者偏誤，實際可能低 1～2 點。"
-                "定位：低維護的長期核心持股（跟 X2 相關係數約 0.7，兩個一起放分散效果有限）</span></p>")
+                "用目前成分股回測 2013～2026 年化約 18.3%，但有存活者偏誤；<b>2027-01-02 改用當時市值前 300～500 大＋獲利為正重測，年化只剩約 9.7～11.2%、最大回撤 −32%～−39%，低於 SPY（14.3%）</b>。"
+                "→ 改為<b>只觀察、不投入資金</b>，模擬淨值照常追蹤，用來驗證品質因子是否回來</span></p>")
 
 
 # ── 2026-12-28 W 底觀察清單（因子前 5%）：回測 2008～2026 每筆勝率約 70%、比 SPY 多約 1～3%（B版 2 項皆符合：勝率 77～88%）──
@@ -823,7 +838,7 @@ def main(argv=None):
         _sig = x2_signal(mk, U.lite_factor_frame(pool + cands, K))
         _st = x2_paper(d, _sig, token)
         _sb = x2_paper(d, _sig, token, X2B_PAPER, 'picks_big')
-        R['x2h'] = (x2_html(_sig, _st, '全美股選5檔', 'picks', '回測 2008-09～2026（平衡槓桿、分4份、週一決定週二成交）年化約 24.9%、最大回撤約 −29.5%｜')
+        R['x2h'] = (x2_html(_sig, _st, '全美股選5檔', 'picks', '回測 2008-09～2026（平衡槓桿、分4份、週一決定週二成交）年化約 24.5%、最大回撤約 −30.9%（6-1 個月動能）｜')
                     + x2_html(_sig, _sb, 'S&amp;P500＋NASDAQ100 選5檔', 'picks_big', '大型股版：回測年化約 24.4%、最大回撤約 −32%（指數部位同上，只差因子 5 檔）｜'))
         log('🅧 X2', '空頭' if _sig['bear'] else '多頭', 'QQQ領先' if _sig['lead'] else '擴散', f"L={_sig['L']:.2f}", _sig['picks'], _sig['picks_big'])
     except Exception as ex:  # noqa
@@ -832,7 +847,7 @@ def main(argv=None):
         _yp, _yn, _yu = y_picks(pool + cands)
         _ys = y_paper(d, _yp, (locals().get('_sig') or {}).get('px', {}), token)
         R['yh'] = y_html(_yp, _yn, _yu, _ys)
-        R['mixh'] = mix_html(locals().get('_st'), _ys)   # 2027-01-01
+        R['mixh'] = mix_html(locals().get('_st'), mk.get('smh'))   # 2027-01-02 X2 80%＋SMH 20%
         log('🅨 Y方案', len(_yp), '檔／', _yu, '檔大型股')
     except Exception as ex:  # noqa
         log('⚠️ Y方案失敗：', str(ex)[:120])
