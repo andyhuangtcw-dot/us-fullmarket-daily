@@ -397,6 +397,64 @@ def monitor_html(hist, key, label):
 # ── 2027-01-01 美股資金配置：X2 60%＋Y方案 40%（兩者相關約 0.67）。回測 2013～2026（每月再平衡）：年化 22.3%、最大回撤 −27.3%、夏普 1.02
 #   （X2 單獨 24.4%／−29.5%／0.92）。合計模擬淨值＝兩個模擬淨值的每日報酬按 60/40 加權（等同每天再平衡，跟每月再平衡差異很小）
 US_MIX = {'X2': 0.6, 'Y': 0.4}
+PICK_TRACK = os.path.join(STATE, 'pick_track.json')   # 2027-01-02 每日名單事後追蹤
+TRACK_H = (5, 10, 20)
+
+
+def track_update(d, lists, px, spy, once=()):
+    """每天把各方案選出的名單記下收盤價，之後第 5／10／20 個交易日記錄報酬與 SPY 同期報酬。
+    once＝只在名單變動時才記錄的方案（Y方案一年換一次）"""
+    import json
+    st = json.load(open(PICK_TRACK, encoding='utf-8')) if os.path.exists(PICK_TRACK) else dict(last='', e=[], lastset={})
+    if st['last'] >= d:
+        return st
+    for e in st['e']:
+        if len(e['o']) == len(TRACK_H):
+            continue
+        e['a'] += 1
+        for h in TRACK_H:
+            if str(h) not in e['o'] and e['a'] >= h:
+                c = px.get(e['s'])
+                if c and e['p']:
+                    e['o'][str(h)] = [round((c / e['p'] - 1) * 100, 2), round((spy / e['b'] - 1) * 100, 2) if spy and e.get('b') else None]
+                elif e['a'] >= h + 5:
+                    e['o'][str(h)] = [None, None]
+    for k, ids in lists.items():
+        ids = [str(x) for x in ids or []]
+        if k in once:
+            if not ids or sorted(ids) == sorted(st['lastset'].get(k, [])):
+                continue
+            st['lastset'][k] = ids
+        for sid in ids:
+            if px.get(sid):
+                st['e'].append(dict(d=d, k=k, s=sid, p=px[sid], b=spy, a=0, o={}))
+    st['e'] = st['e'][-8000:]
+    st['last'] = d
+    with open(PICK_TRACK, 'w', encoding='utf-8') as f:
+        json.dump(st, f, ensure_ascii=False, separators=(',', ':'))
+    return st
+
+
+def track_html(st, bench='SPY'):
+    if not st or not st.get('e'):
+        return ''
+    rows = []
+    for k in dict.fromkeys(e['k'] for e in st['e']):
+        es = [e for e in st['e'] if e['k'] == k]
+        cells = []
+        for h in TRACK_H:
+            v = [e['o'][str(h)] for e in es if str(h) in e['o'] and e['o'][str(h)][0] is not None]
+            if v:
+                r = [x[0] for x in v]; ex = [x[0] - x[1] for x in v if x[1] is not None]
+                cells.append(f"{sum(r) / len(r):+.1f}%／勝率 {sum(1 for x in r if x > 0) / len(r):.0%}"
+                             + (f"／超額 {sum(ex) / len(ex):+.1f}%" if ex else '') + f"（{len(v)}筆）")
+            else:
+                cells.append('—')
+        n_open = sum(1 for e in es if len(e['o']) < len(TRACK_H))
+        rows.append(f"<tr><td>{k}</td><td>{len(set(e['d'] for e in es))} 天／{len(es)} 檔次（追蹤中 {n_open}）</td>" + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>')
+    return ("<h3>📈 每日名單事後追蹤</h3><p style='color:#888'>每天選出的名單（Y方案只在換股時記一次），之後第 5／10／20 個交易日的平均報酬、勝率、相對" + bench +
+            "的超額（不是模擬淨值：同一檔連續被選會重複計算）。用來檢查選股本身有沒有失效。</p>"
+            "<table border=1 cellspacing=0 cellpadding=3><tr><th>方案</th><th>樣本</th><th>5日</th><th>10日</th><th>20日</th></tr>" + ''.join(rows) + '</table>')
 
 
 def mix_html(st_x, st_y):
@@ -649,7 +707,7 @@ def html_report(R):
            'table{border-collapse:collapse;margin:6px 0 14px}td,th{border:1px solid #ccc;padding:3px 8px;font-size:13px}'
            'th{background:#f3f3f3}h3{margin:16px 0 4px}</style>')
     tb = lambda df: df.to_html(index=False, border=0, na_rep='', float_format=lambda x: f'{x:,.2f}') if df is not None and len(df) else '<p>（無）</p>'
-    return (css + R.get('mixh', '') + R.get('x2h', '') + R.get('yh', '') + R.get('wbh', '') + f"<h2>🧭 {R['head']}</h2><p>" + '<br>'.join(R['facts']) + '</p>'
+    return (css + R.get('mixh', '') + R.get('x2h', '') + R.get('yh', '') + R.get('wbh', '') + R.get('trackh', '') + f"<h2>🧭 {R['head']}</h2><p>" + '<br>'.join(R['facts']) + '</p>'
             + ''.join(f'<p><b>{w}</b></p>' for w in R['warns'])
             + f"<p>{R['ins_txt'].replace('**', '')}</p>"
             + '<h3>本月配置（核心：全市場前10，預設）</h3>' + tb(R['plan10'])
@@ -778,6 +836,13 @@ def main(argv=None):
         log('🅨 Y方案', len(_yp), '檔／', _yu, '檔大型股')
     except Exception as ex:  # noqa
         log('⚠️ Y方案失敗：', str(ex)[:120])
+    try:   # 2027-01-02 每日名單事後追蹤
+        _sg = locals().get('_sig') or {}
+        _tk = track_update(d, {'X2 全美股5檔': _sg.get('picks'), 'X2 大型股5檔': _sg.get('picks_big'),
+                               'Y方案30檔': (locals().get('_ys') or {}).get('picks')}, _sg.get('px') or {}, float(mk['spy'][-1]) if mk.get('spy') else None, once=('Y方案30檔',))
+        R['trackh'] = track_html(_tk)
+    except Exception as ex:  # noqa
+        log('⚠️ 每日名單追蹤失敗：', str(ex)[:120])
     try:   # 2026-12-28 W 底觀察清單
         _wb = wb_scan(U.lite_factor_frame(pool + cands, K), token, d)
         _tr, _ex = wb_track(d, token, _wb[0])
